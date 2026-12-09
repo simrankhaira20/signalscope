@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/bronze/
+data/silver/
+data/gold/
+ingestion/checkpoints/*.json
+*.duckdb
+*.duckdb.wal
+node_modules/
+frontend/dist/
+.DS_Store
+*.egg-info/

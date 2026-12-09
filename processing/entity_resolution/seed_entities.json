@@ -1,0 +1,19 @@
+[
+  {"entity_id": "org-openai", "entity_type": "organization", "canonical_name": "OpenAI", "aliases": ["OpenAI"]},
+  {"entity_id": "product-chatgpt", "entity_type": "product", "canonical_name": "ChatGPT", "aliases": ["ChatGPT"]},
+  {"entity_id": "model-gpt-4", "entity_type": "model", "canonical_name": "GPT-4", "aliases": ["GPT-4", "GPT4", "GPT-4.1", "GPT-4o"]},
+  {"entity_id": "org-anthropic", "entity_type": "organization", "canonical_name": "Anthropic", "aliases": ["Anthropic"]},
+  {"entity_id": "model-claude", "entity_type": "model", "canonical_name": "Claude", "aliases": ["Claude", "Claude Sonnet", "Claude Opus", "Claude Haiku"]},
+  {"entity_id": "org-google-deepmind", "entity_type": "organization", "canonical_name": "Google DeepMind", "aliases": ["Google DeepMind", "DeepMind", "Google AI"]},
+  {"entity_id": "model-gemini", "entity_type": "model", "canonical_name": "Gemini", "aliases": ["Gemini"]},
+  {"entity_id": "org-meta", "entity_type": "organization", "canonical_name": "Meta", "aliases": ["Meta", "Meta AI", "Facebook AI"]},
+  {"entity_id": "model-llama", "entity_type": "model", "canonical_name": "Llama", "aliases": ["Llama", "LLaMA", "Llama 3", "Llama 4"]},
+  {"entity_id": "org-huggingface", "entity_type": "organization", "canonical_name": "Hugging Face", "aliases": ["Hugging Face", "HuggingFace"]},
+  {"entity_id": "org-mistral", "entity_type": "organization", "canonical_name": "Mistral AI", "aliases": ["Mistral", "Mistral AI"]},
+  {"entity_id": "org-microsoft", "entity_type": "organization", "canonical_name": "Microsoft", "aliases": ["Microsoft"]},
+  {"entity_id": "org-nvidia", "entity_type": "organization", "canonical_name": "NVIDIA", "aliases": ["NVIDIA", "Nvidia"]},
+  {"entity_id": "org-xai", "entity_type": "organization", "canonical_name": "xAI", "aliases": ["xAI"]},
+  {"entity_id": "model-grok", "entity_type": "model", "canonical_name": "Grok", "aliases": ["Grok"]},
+  {"entity_id": "technology-transformer", "entity_type": "technology", "canonical_name": "Transformer architecture", "aliases": ["transformer", "transformers"]},
+  {"entity_id": "topic-ai-agents", "entity_type": "research_topic", "canonical_name": "AI Agents", "aliases": ["AI agent", "AI agents", "agentic"]}
+]

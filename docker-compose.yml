@@ -1,0 +1,32 @@
+# Phase 1 scope: Postgres is defined here for the schema in
+# database/schemas/postgres_schema.sql, but the Phase 1 vertical slice
+# (scripts/run_ingestion.py + processing/gold/build_gold.py) runs
+# against local Parquet/DuckDB only and does not require this stack up.
+# Airflow services land in Phase 3 once the DAGs in
+# orchestration/dags/ exist.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-signalscope}
+      POSTGRES_USER: ${POSTGRES_USER:-signalscope}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-signalscope}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schemas/postgres_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  postgres_data:
