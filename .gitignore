@@ -6,6 +6,8 @@ __pycache__/
 data/bronze/
 data/silver/
 data/gold/
+data/operations/
+data/quality/
 ingestion/checkpoints/*.json
 *.duckdb
 *.duckdb.wal
@@ -13,3 +15,4 @@ node_modules/
 frontend/dist/
 .DS_Store
 *.egg-info/
+.airflow/

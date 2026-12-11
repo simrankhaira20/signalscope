@@ -1,9 +1,15 @@
-# Phase 1 scope: Postgres is defined here for the schema in
-# database/schemas/postgres_schema.sql, but the Phase 1 vertical slice
-# (scripts/run_ingestion.py + processing/gold/build_gold.py) runs
-# against local Parquet/DuckDB only and does not require this stack up.
-# Airflow services land in Phase 3 once the DAGs in
-# orchestration/dags/ exist.
+# Postgres is defined here for the schema in
+# database/schemas/postgres_schema.sql; the pipeline itself
+# (scripts/run_ingestion.py, processing/gold/build_gold.py) runs against
+# local Parquet/DuckDB and doesn't require this service to be up.
+#
+# Airflow (orchestration/dags/, 11 DAGs) deliberately isn't containerized
+# here: it already runs locally against SQLite + SequentialExecutor via
+# scripts/airflow_env.sh (see README), which matches this project's
+# "no Kubernetes/microservices" constraint, and bundling
+# apache-airflow's dependency footprint into this compose file would
+# force every `docker compose up` to pull and build a second multi-GB
+# image just to demonstrate DAG scheduling that already runs locally.
 services:
   postgres:
     image: postgres:16-alpine
@@ -27,6 +33,15 @@ services:
     env_file: .env
     volumes:
       - ./data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
 
 volumes:
   postgres_data:

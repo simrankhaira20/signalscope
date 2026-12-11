@@ -1,0 +1,14 @@
+# Minimal dependency set for the FastAPI container (docker-compose's `api`
+# service). Deliberately excludes apache-airflow: bundling it here pulls
+# in a pydantic/typing_extensions pin that conflicts with FastAPI's (the
+# same conflict hit the local dev venv — see docs/source_contracts.md —
+# fixed there with `pip install -U typing_extensions`, but there's no
+# reason for the API image to carry Airflow's weight or its dependency
+# surface at all, since it never imports it).
+duckdb>=1.0
+pandas>=2.2
+pyarrow>=16.0
+fastapi>=0.111
+uvicorn>=0.30
+pydantic>=2.7
+rapidfuzz>=3.9

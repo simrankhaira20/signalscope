@@ -1,0 +1,8 @@
+[
+  {"from_entity_id": "org-openai", "to_entity_id": "product-chatgpt", "relationship_type": "org_produces_product"},
+  {"from_entity_id": "org-openai", "to_entity_id": "model-gpt-4", "relationship_type": "org_produces_model"},
+  {"from_entity_id": "org-anthropic", "to_entity_id": "model-claude", "relationship_type": "org_produces_model"},
+  {"from_entity_id": "org-google-deepmind", "to_entity_id": "model-gemini", "relationship_type": "org_produces_model"},
+  {"from_entity_id": "org-meta", "to_entity_id": "model-llama", "relationship_type": "org_produces_model"},
+  {"from_entity_id": "org-xai", "to_entity_id": "model-grok", "relationship_type": "org_produces_model"}
+]

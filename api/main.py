@@ -1,29 +1,37 @@
-"""Minimal FastAPI layer serving Gold tables as JSON. The frontend never
+"""FastAPI layer serving Silver/Gold over DuckDB. The frontend never
 queries DuckDB directly — this is the only thing that does, per
-docs/architecture.md's frontend/API boundary. Phase 1 scope: the
-Ecosystem Overview slice only (totals, source distribution, recent
-signals) — the other four pages' endpoints land in Phase 4.
+docs/architecture.md's frontend/API boundary. Covers all five frontend
+pages: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal
+Explorer, Data Operations.
 
 One DuckDB connection is opened at startup and views are created once;
-each request gets its own cursor (`con.cursor()`), which is DuckDB's
-documented way to use one connection safely across the thread pool
-FastAPI's sync endpoints run in. Opening a fresh `duckdb.connect()` per
-request (the first version of this file did that) causes intermittent
-connection failures under concurrent requests — confirmed by hitting
-this from a real browser, not a hypothetical.
+each request gets its own cursor (`con.cursor()`) — opening a fresh
+`duckdb.connect()` per request caused intermittent write-write conflicts
+under concurrent requests, confirmed against a real running frontend
+during Phase 1 verification (see git history / docs/source_contracts.md
+for the story — this comment is the fix, not a hypothetical concern).
 """
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
+from typing import Any
 
 import duckdb
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = REPO_ROOT / "data" / "signalscope.duckdb"
+sys.path.insert(0, str(REPO_ROOT))
 
-app = FastAPI(title="SignalScope API", version="0.1.0")
+from processing.entity_resolution.resolve import load_seed_entities
+
+DB_PATH = REPO_ROOT / "data" / "signalscope.duckdb"
+OPERATIONS_ROOT = REPO_ROOT / "data" / "operations"
+QUALITY_ROOT = REPO_ROOT / "data" / "quality"
+
+app = FastAPI(title="SignalScope API", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,10 +45,6 @@ _connection: duckdb.DuckDBPyConnection | None = None
 
 @app.on_event("startup")
 def _startup() -> None:
-    # Initialized once, synchronously, before any request can arrive —
-    # lazy per-request initialization raced under concurrency (two
-    # threads both seeing `_connection is None` and both running
-    # CREATE VIEW), producing a DuckDB write-write conflict.
     global _connection
     _connection = _init_connection()
 
@@ -49,9 +53,6 @@ def _init_connection() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(str(DB_PATH), read_only=False)
     con.execute(f"SET file_search_path='{REPO_ROOT}'")
     sql_path = REPO_ROOT / "database" / "schemas" / "duckdb_views.sql"
-    # Strip comment lines before splitting on ";" — a leading "--" comment
-    # line in front of a statement otherwise makes the whole statement
-    # (comment + SQL) look comment-only and get silently skipped.
     lines = [
         line for line in sql_path.read_text().splitlines() if not line.strip().startswith("--")
     ]
@@ -67,12 +68,46 @@ def get_cursor() -> duckdb.DuckDBPyConnection:
     return _connection.cursor()
 
 
+def rows_to_dicts(cur, rows) -> list[dict[str, Any]]:
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Shared filters (docs/product_spec.md: one global filter state across pages)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/filters/options")
+def filter_options():
+    cur = get_cursor()
+    sources = [r[0] for r in cur.execute("SELECT DISTINCT source_id FROM signals ORDER BY 1").fetchall()]
+    signal_types = [r[0] for r in cur.execute("SELECT DISTINCT signal_type FROM signals ORDER BY 1").fetchall()]
+    topics = [r[0] for r in cur.execute("SELECT DISTINCT topic FROM signal_topics ORDER BY 1").fetchall()]
+    entity_types = [r[0] for r in cur.execute("SELECT DISTINCT entity_type FROM entities ORDER BY 1").fetchall()]
+    date_range = cur.execute(
+        "SELECT min(published_at), max(published_at) FROM signals WHERE published_at IS NOT NULL"
+    ).fetchone()
+    return {
+        "sources": sources,
+        "signal_types": signal_types,
+        "topics": topics,
+        "entity_types": entity_types,
+        "date_min": date_range[0],
+        "date_max": date_range[1],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ecosystem Overview
+# ---------------------------------------------------------------------------
+
+
 @app.get("/api/overview/totals")
 def overview_totals():
     cur = get_cursor()
     row = cur.execute(
-        "SELECT count(*) AS total_signals, count(DISTINCT source_id) AS source_count "
-        "FROM signals"
+        "SELECT count(*) AS total_signals, count(DISTINCT source_id) AS source_count FROM signals"
     ).fetchone()
     return {"total_signals": row[0], "source_count": row[1]}
 
@@ -81,8 +116,7 @@ def overview_totals():
 def source_distribution():
     cur = get_cursor()
     rows = cur.execute(
-        "SELECT source_id, signal_count, share FROM gold_source_distribution "
-        "ORDER BY signal_count DESC"
+        "SELECT source_id, signal_count, share FROM gold_source_distribution ORDER BY signal_count DESC"
     ).fetchall()
     return [{"source_id": r[0], "signal_count": r[1], "share": r[2]} for r in rows]
 
@@ -92,8 +126,7 @@ def recent_signals(limit: int = 25):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT signal_id, source_id, signal_type, title, url, author, published_at "
-        "FROM signals WHERE is_primary = true "
-        "ORDER BY discovered_at DESC LIMIT ?",
+        "FROM signals WHERE is_primary = true ORDER BY discovered_at DESC LIMIT ?",
         [limit],
     ).fetchall()
     cols = ["signal_id", "source_id", "signal_type", "title", "url", "author", "published_at"]
@@ -104,12 +137,345 @@ def recent_signals(limit: int = 25):
 def top_entities(limit: int = 10):
     cur = get_cursor()
     rows = cur.execute(
-        "SELECT entity_id, sum(signal_count) AS total_mentions "
-        "FROM gold_entity_attention GROUP BY entity_id "
-        "ORDER BY total_mentions DESC LIMIT ?",
+        "SELECT ea.entity_id, e.canonical_name, e.entity_type, sum(ea.signal_count) AS total_mentions "
+        "FROM gold_entity_attention ea JOIN entities e ON e.entity_id = ea.entity_id "
+        "GROUP BY ea.entity_id, e.canonical_name, e.entity_type ORDER BY total_mentions DESC LIMIT ?",
         [limit],
     ).fetchall()
-    return [{"entity_id": r[0], "total_mentions": r[1]} for r in rows]
+    return rows_to_dicts(cur, rows)
+
+
+@app.get("/api/overview/trending_topics")
+def trending_topics(limit: int = 8):
+    cur = get_cursor()
+    rows = cur.execute(
+        "SELECT topic, sum(signal_count) AS total FROM gold_topic_trends "
+        "GROUP BY topic ORDER BY total DESC LIMIT ?",
+        [limit],
+    ).fetchall()
+    return [{"topic": r[0], "signal_count": r[1]} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Trend Explorer
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/trends/topics")
+def topic_trends(topic: str | None = None):
+    cur = get_cursor()
+    if topic:
+        rows = cur.execute(
+            "SELECT published_date, topic, signal_count FROM gold_topic_trends WHERE topic = ? ORDER BY published_date",
+            [topic],
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            "SELECT published_date, topic, signal_count FROM gold_topic_trends ORDER BY published_date"
+        ).fetchall()
+    return [{"published_date": str(r[0]), "topic": r[1], "signal_count": r[2]} for r in rows]
+
+
+@app.get("/api/trends/momentum")
+def entity_momentum(limit: int = 20):
+    cur = get_cursor()
+    rows = cur.execute(
+        "SELECT m.entity_id, e.canonical_name, e.entity_type, m.current_period_count, "
+        "m.preceding_period_count, m.momentum_pct, m.momentum_status "
+        "FROM gold_entity_momentum m JOIN entities e ON e.entity_id = m.entity_id "
+        "ORDER BY m.current_period_count DESC LIMIT ?",
+        [limit],
+    ).fetchall()
+    return rows_to_dicts(cur, rows)
+
+
+@app.get("/api/trends/cross_source")
+def cross_source_signals(limit: int = 20):
+    cur = get_cursor()
+    rows = cur.execute(
+        "SELECT cs.entity_id, e.canonical_name, cs.published_date, cs.source_count, cs.sources "
+        "FROM gold_cross_source_signals cs JOIN entities e ON e.entity_id = cs.entity_id "
+        "ORDER BY cs.published_date DESC, cs.source_count DESC LIMIT ?",
+        [limit],
+    ).fetchall()
+    return rows_to_dicts(cur, rows)
+
+
+@app.get("/api/entities/compare")
+def compare_entities(ids: str = Query(..., description="comma-separated entity_ids")):
+    entity_ids = [e.strip() for e in ids.split(",") if e.strip()]
+    if not entity_ids:
+        return []
+    cur = get_cursor()
+    placeholders = ",".join(["?"] * len(entity_ids))
+    rows = cur.execute(
+        f"SELECT published_date, entity_id, signal_count FROM gold_entity_attention "
+        f"WHERE entity_id IN ({placeholders}) ORDER BY published_date",
+        entity_ids,
+    ).fetchall()
+    return [{"published_date": str(r[0]), "entity_id": r[1], "signal_count": r[2]} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Entity Explorer
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/entities/search")
+def search_entities(q: str = "", limit: int = 20):
+    cur = get_cursor()
+    rows = cur.execute(
+        "SELECT entity_id, canonical_name, entity_type FROM entities "
+        "WHERE lower(canonical_name) LIKE lower(?) ORDER BY canonical_name LIMIT ?",
+        [f"%{q}%", limit],
+    ).fetchall()
+    return rows_to_dicts(cur, rows)
+
+
+_SEED_ENTITIES_BY_ID = {e["entity_id"]: e for e in load_seed_entities()}
+
+
+@app.get("/api/entities/{entity_id}")
+def entity_profile(entity_id: str):
+    cur = get_cursor()
+    entity_row = cur.execute(
+        "SELECT entity_id, canonical_name, entity_type FROM entities WHERE entity_id = ?", [entity_id]
+    ).fetchone()
+    if entity_row is None:
+        raise HTTPException(status_code=404, detail=f"Unknown entity_id {entity_id!r}")
+
+    aliases = _SEED_ENTITIES_BY_ID.get(entity_id, {}).get("aliases", [])
+
+    timeline = cur.execute(
+        "SELECT published_date, signal_count FROM gold_entity_attention WHERE entity_id = ? ORDER BY published_date",
+        [entity_id],
+    ).fetchall()
+
+    momentum = cur.execute(
+        "SELECT current_period_count, preceding_period_count, momentum_pct, momentum_status "
+        "FROM gold_entity_momentum WHERE entity_id = ?",
+        [entity_id],
+    ).fetchone()
+
+    source_dist = cur.execute(
+        "SELECT s.source_id, count(*) AS signal_count FROM signal_entities se "
+        "JOIN signals s ON s.signal_id = se.signal_id "
+        "WHERE se.entity_id = ? AND se.match_method != 'candidate' GROUP BY s.source_id ORDER BY signal_count DESC",
+        [entity_id],
+    ).fetchall()
+
+    # Each result is converted to dicts immediately via its own cursor's
+    # description, right after fetchall — DuckDB's cursor.description
+    # reflects only the most recently executed statement on that cursor,
+    # so reusing one cursor across queries and converting later (after a
+    # subsequent query has run) silently mislabels every column. Found by
+    # a real browser click on an entity profile, not by inspection.
+    relationships_cur = get_cursor()
+    relationships = relationships_cur.execute(
+        "SELECT r.from_entity_id, ef.canonical_name AS from_name, r.to_entity_id, et.canonical_name AS to_name, "
+        "r.relationship_type, r.evidence_signal_id, r.confidence "
+        "FROM signal_relationships r "
+        "JOIN entities ef ON ef.entity_id = r.from_entity_id "
+        "JOIN entities et ON et.entity_id = r.to_entity_id "
+        "WHERE r.from_entity_id = ? OR r.to_entity_id = ? LIMIT 50",
+        [entity_id, entity_id],
+    ).fetchall()
+    relationships = rows_to_dicts(relationships_cur, relationships)
+
+    related_signals_cur = get_cursor()
+    related_signals = related_signals_cur.execute(
+        "SELECT s.signal_id, s.source_id, s.signal_type, s.title, s.url, s.author, s.published_at, se.confidence, se.match_method "
+        "FROM signal_entities se JOIN signals s ON s.signal_id = se.signal_id "
+        "WHERE se.entity_id = ? AND se.match_method != 'candidate' AND s.is_primary = true "
+        "ORDER BY s.discovered_at DESC LIMIT 25",
+        [entity_id],
+    ).fetchall()
+    related_signals = rows_to_dicts(related_signals_cur, related_signals)
+
+    return {
+        "entity_id": entity_row[0],
+        "canonical_name": entity_row[1],
+        "entity_type": entity_row[2],
+        "aliases": aliases,
+        "timeline": [{"published_date": str(r[0]), "signal_count": r[1]} for r in timeline],
+        "momentum": (
+            {
+                "current_period_count": momentum[0],
+                "preceding_period_count": momentum[1],
+                "momentum_pct": momentum[2],
+                "momentum_status": momentum[3],
+            }
+            if momentum
+            else None
+        ),
+        "source_distribution": [{"source_id": r[0], "signal_count": r[1]} for r in source_dist],
+        "relationships": relationships,
+        "related_signals": related_signals,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Signal Explorer
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/signals")
+def list_signals(
+    source: str | None = None,
+    signal_type: str | None = None,
+    topic: str | None = None,
+    entity_id: str | None = None,
+    q: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    primary_only: bool = True,
+    limit: int = 50,
+    offset: int = 0,
+):
+    cur = get_cursor()
+    where = ["1=1"]
+    params: list[Any] = []
+
+    if primary_only:
+        where.append("s.is_primary = true")
+    if source:
+        where.append("s.source_id = ?")
+        params.append(source)
+    if signal_type:
+        where.append("s.signal_type = ?")
+        params.append(signal_type)
+    if q:
+        where.append("lower(s.title) LIKE lower(?)")
+        params.append(f"%{q}%")
+    if date_from:
+        where.append("s.published_at >= ?")
+        params.append(date_from)
+    if date_to:
+        where.append("s.published_at <= ?")
+        params.append(date_to)
+
+    joins = ""
+    if topic:
+        joins += " JOIN signal_topics st ON st.signal_id = s.signal_id"
+        where.append("st.topic = ?")
+        params.append(topic)
+    if entity_id:
+        joins += " JOIN signal_entities se2 ON se2.signal_id = s.signal_id"
+        where.append("se2.entity_id = ? AND se2.match_method != 'candidate'")
+        params.append(entity_id)
+
+    where_clause = " AND ".join(where)
+    total = cur.execute(
+        f"SELECT count(DISTINCT s.signal_id) FROM signals s{joins} WHERE {where_clause}", params
+    ).fetchone()[0]
+
+    rows = cur.execute(
+        f"SELECT DISTINCT s.signal_id, s.source_id, s.signal_type, s.title, s.description, s.url, "
+        f"s.author, s.published_at, s.discovered_at, s.duplicate_group_id, s.content_hash "
+        f"FROM signals s{joins} WHERE {where_clause} "
+        f"ORDER BY s.discovered_at DESC LIMIT ? OFFSET ?",
+        params + [limit, offset],
+    ).fetchall()
+    signals = rows_to_dicts(cur, rows)
+
+    # Duplicate-group sizes, for the "N duplicates" indicator Signal
+    # Explorer needs without ever deleting the underlying rows.
+    group_ids = [s["duplicate_group_id"] for s in signals if s["duplicate_group_id"]]
+    dup_counts: dict[str, int] = {}
+    if group_ids:
+        placeholders = ",".join(["?"] * len(group_ids))
+        dup_rows = cur.execute(
+            f"SELECT duplicate_group_id, count(*) FROM signals WHERE duplicate_group_id IN ({placeholders}) "
+            f"GROUP BY duplicate_group_id",
+            group_ids,
+        ).fetchall()
+        dup_counts = dict(dup_rows)
+    for s in signals:
+        s["duplicate_count"] = dup_counts.get(s["duplicate_group_id"], 1)
+
+    return {"total": total, "limit": limit, "offset": offset, "signals": signals}
+
+
+@app.get("/api/signals/{signal_id}")
+def signal_detail(signal_id: str):
+    cur = get_cursor()
+    row = cur.execute("SELECT * FROM signals WHERE signal_id = ?", [signal_id]).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Unknown signal_id {signal_id!r}")
+    signal = rows_to_dicts(cur, [row])[0]
+
+    topics = cur.execute("SELECT topic, confidence FROM signal_topics WHERE signal_id = ?", [signal_id]).fetchall()
+
+    entities_cur = get_cursor()
+    entities = entities_cur.execute(
+        "SELECT se.entity_id, e.canonical_name, e.entity_type, se.confidence, se.match_method "
+        "FROM signal_entities se JOIN entities e ON e.entity_id = se.entity_id WHERE se.signal_id = ?",
+        [signal_id],
+    ).fetchall()
+    entities = rows_to_dicts(entities_cur, entities)
+
+    duplicates = cur.execute(
+        "SELECT signal_id, source_id, discovered_at FROM signals WHERE duplicate_group_id = ? AND signal_id != ?",
+        [signal["duplicate_group_id"], signal_id],
+    ).fetchall()
+
+    return {
+        **signal,
+        "topics": [{"topic": r[0], "confidence": r[1]} for r in topics],
+        "entities": entities,
+        "duplicate_siblings": [{"signal_id": r[0], "source_id": r[1], "discovered_at": str(r[2])} for r in duplicates],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Data Operations — real pipeline execution data only
+# ---------------------------------------------------------------------------
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line:
+            rows.append(json.loads(line))
+    return rows
+
+
+@app.get("/api/operations/runs")
+def pipeline_runs(limit: int = 100):
+    runs = _read_jsonl(OPERATIONS_ROOT / "pipeline_runs.jsonl")
+    runs.sort(key=lambda r: r.get("logged_at", ""), reverse=True)
+    return runs[:limit]
+
+
+@app.get("/api/operations/summary")
+def operations_summary():
+    runs = _read_jsonl(OPERATIONS_ROOT / "pipeline_runs.jsonl")
+    by_source: dict[str, dict] = {}
+    for run in runs:
+        source_id = run.get("source_id")
+        if not source_id:
+            continue
+        existing = by_source.get(source_id)
+        if existing is None or run.get("logged_at", "") > existing.get("logged_at", ""):
+            by_source[source_id] = run
+    return {
+        "total_runs_logged": len(runs),
+        "latest_run_per_source": by_source,
+        "failure_count": sum(1 for r in runs if r.get("status") == "failed"),
+        "success_count": sum(1 for r in runs if r.get("status") == "success"),
+    }
+
+
+@app.get("/api/operations/quality")
+def quality_history(limit: int = 50):
+    history = _read_jsonl(QUALITY_ROOT / "history.jsonl")
+    history.sort(key=lambda r: r.get("run_at", ""), reverse=True)
+    latest_path = QUALITY_ROOT / "latest_report.json"
+    latest = json.loads(latest_path.read_text()) if latest_path.exists() else None
+    return {"latest": latest, "history": history[:limit]}
 
 
 @app.get("/api/health")

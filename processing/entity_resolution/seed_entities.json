@@ -15,5 +15,20 @@
   {"entity_id": "org-xai", "entity_type": "organization", "canonical_name": "xAI", "aliases": ["xAI"]},
   {"entity_id": "model-grok", "entity_type": "model", "canonical_name": "Grok", "aliases": ["Grok"]},
   {"entity_id": "technology-transformer", "entity_type": "technology", "canonical_name": "Transformer architecture", "aliases": ["transformer", "transformers"]},
-  {"entity_id": "topic-ai-agents", "entity_type": "research_topic", "canonical_name": "AI Agents", "aliases": ["AI agent", "AI agents", "agentic"]}
+  {"entity_id": "topic-ai-agents", "entity_type": "research_topic", "canonical_name": "AI Agents", "aliases": ["AI agent", "AI agents", "agentic"]},
+  {"entity_id": "org-alibaba", "entity_type": "organization", "canonical_name": "Alibaba", "aliases": ["Alibaba", "Alibaba Cloud"]},
+  {"entity_id": "model-qwen", "entity_type": "model", "canonical_name": "Qwen", "aliases": ["Qwen"]},
+  {"entity_id": "org-deepseek", "entity_type": "organization", "canonical_name": "DeepSeek", "aliases": ["DeepSeek"]},
+  {"entity_id": "org-amazon", "entity_type": "organization", "canonical_name": "Amazon", "aliases": ["Amazon", "AWS"]},
+  {"entity_id": "org-cohere", "entity_type": "organization", "canonical_name": "Cohere", "aliases": ["Cohere"]},
+  {"entity_id": "org-stability-ai", "entity_type": "organization", "canonical_name": "Stability AI", "aliases": ["Stability AI", "StabilityAI"]},
+  {"entity_id": "product-midjourney", "entity_type": "product", "canonical_name": "Midjourney", "aliases": ["Midjourney"]},
+  {"entity_id": "product-perplexity", "entity_type": "product", "canonical_name": "Perplexity", "aliases": ["Perplexity"]},
+  {"entity_id": "product-github-copilot", "entity_type": "product", "canonical_name": "GitHub Copilot", "aliases": ["GitHub Copilot"]},
+  {"entity_id": "product-cursor", "entity_type": "product", "canonical_name": "Cursor", "aliases": ["Cursor"]},
+  {"entity_id": "technology-langchain", "entity_type": "technology", "canonical_name": "LangChain", "aliases": ["LangChain"]},
+  {"entity_id": "person-sam-altman", "entity_type": "person", "canonical_name": "Sam Altman", "aliases": ["Sam Altman"]},
+  {"entity_id": "person-elon-musk", "entity_type": "person", "canonical_name": "Elon Musk", "aliases": ["Elon Musk"]},
+  {"entity_id": "person-yann-lecun", "entity_type": "person", "canonical_name": "Yann LeCun", "aliases": ["Yann LeCun"]},
+  {"entity_id": "person-andrej-karpathy", "entity_type": "person", "canonical_name": "Andrej Karpathy", "aliases": ["Andrej Karpathy", "karpathy"]}
 ]

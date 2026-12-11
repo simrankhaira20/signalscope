@@ -1,9 +1,35 @@
 # SignalScope — Implementation Plan
 
-## Phase 0 — done (this round)
+## Status: Phases 0-5 shipped; a few originally-scoped items descoped
+
+7 connectors ingesting live data, full entity resolution (exact/alias/fuzzy
++ confidence scoring) + topic classification + relationships, 11 Airflow
+DAGs registered and validated with `airflow dags test` (real task
+execution, not just DAG parsing — including one DAG run hitting a genuine
+GDELT 429 rate limit and the rest of the pipeline continuing unaffected),
+all 5 frontend pages wired to a shared global filter state, 53 passing
+tests (including integration/idempotency tests against real ingested
+data, and a hand-labeled entity-resolution eval set with measured
+precision/recall — `tests/test_entity_resolution_eval.py`), and a working
+Docker Compose stack (`docker compose up --build api frontend`, verified
+end-to-end against real data). See the top-level
+[README.md](../README.md) for how to run each piece.
+
+Explicitly **not** built, rather than silently skipped — each phase
+section below says so inline:
+- Embedding-similarity entity matching (only exact/alias/fuzzy; see Phase 2).
+- A manual-review UI for "candidate" (pending) entity matches — the data
+  exists (`match_method == "candidate"`) but there's no dedicated review
+  screen, only API/data access to it.
+- Postgres-backed checkpoints and formal backfill tooling — checkpoints
+  remain the Phase 1 file-based JSON approach; Airflow's own backfill
+  mechanics apply but weren't separately exercised.
+- A formal query-latency/throughput benchmark report.
+
+## Phase 0 — done
 Repo scaffolded at `~/signalscope` as its own git repo. Six API contracts verified live (not from docs alone) — see `source_contracts.md`. Two real blockers surfaced: GitHub's 60 req/hr unauthenticated ceiling (needs `GITHUB_TOKEN`), Bluesky's `searchPosts` returning 403 from this network while `getProfile`/`getAuthorFeed` work (Bluesky deferred to Phase 2 per the original plan anyway, so not blocking).
 
-## Phase 1 — working vertical slice (next, real data required)
+## Phase 1 — done (working vertical slice)
 1. `ingestion/common/base.py` — `Connector` protocol, checkpoint file helpers (`ingestion/checkpoints/`), shared HTTP/backoff utility.
 2. Four connectors: `gdelt.py` (5s throttle), `huggingface.py`, `github.py` (token-aware), `hackernews.py`. Each writes raw JSON to `data/bronze/{source}/{date}/*.json` and returns typed records.
 3. `processing/silver/normalize.py` — maps each source's raw shape to the canonical `signals` row; `processing/deduplication/` — content-hash + near-duplicate check.
@@ -14,17 +40,14 @@ Repo scaffolded at `~/signalscope` as its own git repo. Six API contracts verifi
 8. Minimal React+TS frontend — one page (Ecosystem Overview slice: totals, source distribution, recent signals) rendering the real numbers from step 7. Not all 5 pages yet — that's Phase 4.
 9. Acceptance check: run the four connectors for real, show non-zero Bronze→Silver→Gold row counts and a screenshot of the running frontend showing those real numbers. No step in this phase ships with fixture/hardcoded data.
 
-## Phase 2
-Add OpenAlex + arXiv connectors (both verified working, no auth). Add Bluesky connector against `getAuthorFeed` for a curated account list, with `searchPosts` behind an authenticated-session code path to test once app-password creds are available — documented as untested until then, never silently faked. Expand entity resolution with embedding similarity + confidence scoring UI (manual-review queue). Full topic taxonomy classifier. All entity-relationship types from the data model. `signal_metrics_snapshots` time series running long enough to compute real momentum.
+## Phase 2 — done, with scope cut on embedding similarity + review UI
+Added OpenAlex + arXiv connectors (both verified working, no auth). Added Bluesky connector against `getAuthorFeed` for a curated account list — `searchPosts` stays documented as blocked (403, unauthenticated) rather than built against a guessed auth flow. Expanded entity resolution with confidence-scored exact/alias/fuzzy matching (RapidFuzz) and a `candidate` status for low-confidence matches; **embedding similarity and a manual-review UI for candidates were not built** — candidates are stored and excluded from Gold/relationship evidence, but reviewing them today means querying the data directly, not using a screen built for it. Full 14-topic taxonomy classifier shipped. All entity-relationship types from the data model shipped (seeded facts + derived co-occurrence). `signal_metrics_snapshots` accumulates across runs; momentum reports `insufficient_history` honestly where the window is still too short rather than fabricating a delta.
 
-## Phase 3
-Convert the Phase 1 scripts into real Airflow DAGs per the 11 named in the task (`news_ingestion` … `data_quality_checks`), with Postgres-backed checkpoints, exponential backoff, retries, backfill support, and failure isolation verified by an actual test (kill one connector, confirm the others' DAGs still succeed).
+## Phase 3 — done, with scope cut on Postgres checkpoints + formal backfill
+Converted the Phase 1 scripts into real Airflow DAGs per the 11 named in the task (`news_ingestion` … `data_quality_checks`), registered with zero import errors and run via `airflow dags test` (real task execution). Dataset-based scheduling expresses the real cross-DAG dependencies. Failure isolation was verified by an actual event, not a staged one: a live run hit GDELT's 429 rate limit mid-session, and the other 6 source DAGs plus the downstream Silver/Gold/quality DAGs all completed successfully regardless — logged in `data/operations/pipeline_runs.jsonl`. **Checkpoints remain file-based JSON (not Postgres-backed), and backfill wasn't separately exercised beyond Airflow's own `catchup`/`dags backfill` mechanics.**
 
-## Phase 4
-All five frontend pages, shared global filter state, cross-filtering, loading/empty/error states, editorial-tech visual pass.
+## Phase 4 — done
+All five frontend pages built: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal Explorer, Data Operations — sharing one global filter bar (source/type/date) via React context, with the Overview and Signal Explorer feeds genuinely re-querying on filter change (not just displaying the control). Loading/empty/error states on every page. Editorial-tech visual pass carried over from Phase 1's design system.
 
-## Phase 5
-Full pytest suite (connector/parsing/schema/dedup/entity-resolution/metric/incremental/idempotency/backfill/integration/DAG-validation tests), a small hand-labeled entity-matching eval set with measured (not estimated) precision/recall, measured ingestion volume/duration/query latency/freshness/data-quality failure rates, Docker Compose, polished README with real screenshots.
-
-## Immediate next action
-Begin Phase 1, step 1-2: shared connector interface + the four Phase-1 connectors, run them for real against live APIs, confirm non-zero Bronze output before writing any Silver/Gold/frontend code.
+## Phase 5 — done, with scope cut on formal latency benchmarking
+53 pytest tests: connector/parsing/schema, dedup, entity resolution, topic classification, relationships, metrics, Airflow DAG integrity (`airflow.models.DagBag` import-error + structure checks), and integration/idempotency tests run against real ingested Bronze/Silver data rather than fixtures — including regression tests for two real bugs this phase found (a DuckDB cursor-description staleness bug in `api/main.py`, and a signal-identity bug where re-normalizing Bronze reassigned random UUIDs to already-seen signals, both caught by actually exercising the system rather than by inspection). A hand-labeled entity-resolution eval set with measured precision/recall lives in `tests/test_entity_resolution_eval.py`. Data-quality checks measure real freshness/null-rate/match-method-distribution figures, logged to `data/quality/`. Docker Compose (`api` + `frontend`) was built and run end-to-end against real data, not just written. **A formal ingestion-volume/query-latency benchmark report was not produced.** README rewritten to match actual (not aspirational) status.

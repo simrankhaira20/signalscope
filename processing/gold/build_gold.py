@@ -1,110 +1,200 @@
-"""Bronze -> Silver -> Gold pipeline for the Phase 1 vertical slice.
-
-Reads every Bronze JSON file written by the four connectors, normalizes
-to the canonical Signal schema, dedups, resolves entities against the
-seed set, and writes Silver + Gold tables as Parquet so DuckDB can serve
-them directly. This is a script, not a DAG, for Phase 1 — Phase 3
-converts this logic into real Airflow tasks (docs/implementation_plan.md).
+"""Gold-stage pipeline: reads Silver tables and writes the Gold tables
+every chart in the frontend reads from. This is also usable as a script
+(`python -m processing.gold.build_gold`) to run the whole Bronze->Gold
+pipeline locally without Airflow — orchestration/dags/ wires the same
+stage functions (processing/silver/pipeline.py + run_gold_analytics
+below) into real DAG tasks for Phase 3.
 """
 from __future__ import annotations
 
-import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from processing.deduplication.dedup import assign_duplicate_groups
-from processing.entity_resolution.resolve import resolve_signal_entities
-from processing.silver.normalize import normalize_record
+from processing.silver.pipeline import (
+    load_all_silver,
+    run_entity_resolution,
+    run_normalization,
+    run_relationship_derivation,
+    run_topic_classification,
+)
 
-BRONZE_ROOT = REPO_ROOT / "data" / "bronze"
-SILVER_ROOT = REPO_ROOT / "data" / "silver"
 GOLD_ROOT = REPO_ROOT / "data" / "gold"
 
-
-def load_bronze_records() -> list[dict]:
-    records = []
-    if not BRONZE_ROOT.exists():
-        return records
-    for source_dir in BRONZE_ROOT.iterdir():
-        if not source_dir.is_dir():
-            continue
-        for json_path in source_dir.rglob("*.json"):
-            batch = json.loads(json_path.read_text())
-            for record in batch:
-                record["_bronze_path"] = str(json_path.relative_to(REPO_ROOT))
-                records.append(record)
-    return records
-
-
-def build_silver() -> pd.DataFrame:
-    bronze_records = load_bronze_records()
-    signals = [normalize_record(r["source_id"], r) for r in bronze_records]
-    signals = assign_duplicate_groups(signals)
-    df = pd.DataFrame(signals)
-    SILVER_ROOT.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(SILVER_ROOT / "signals.parquet", index=False)
-
-    links = resolve_signal_entities(signals)
-    links_df = pd.DataFrame(links) if links else pd.DataFrame(
-        columns=["signal_id", "entity_id", "confidence", "match_method"]
-    )
-    links_df.to_parquet(SILVER_ROOT / "signal_entities.parquet", index=False)
-    return df
+EMPTY_GOLD_SCHEMAS = {
+    "gold_signal_daily": ["published_date", "source_id", "signal_type", "signal_count"],
+    "gold_source_distribution": ["source_id", "signal_count", "share"],
+    "gold_entity_attention": ["published_date", "entity_id", "signal_count"],
+    "gold_topic_trends": ["published_date", "topic", "signal_count"],
+    "gold_entity_momentum": [
+        "entity_id",
+        "current_period_count",
+        "preceding_period_count",
+        "momentum_pct",
+        "momentum_status",
+    ],
+    "gold_cross_source_signals": ["entity_id", "published_date", "source_count", "sources"],
+    "gold_research_activity": ["published_date", "topic", "paper_count"],
+    "gold_developer_activity": [
+        "source_item_id",
+        "repo_name",
+        "metric_name",
+        "first_value",
+        "last_value",
+        "delta",
+        "status",
+    ],
+}
 
 
-def build_gold(signals_df: pd.DataFrame) -> None:
+def _write_empty_gold() -> None:
     GOLD_ROOT.mkdir(parents=True, exist_ok=True)
-    if signals_df.empty:
-        for name in ("gold_signal_daily", "gold_source_distribution", "gold_entity_attention"):
-            pd.DataFrame().to_parquet(GOLD_ROOT / f"{name}.parquet", index=False)
+    for name, cols in EMPTY_GOLD_SCHEMAS.items():
+        pd.DataFrame(columns=cols).to_parquet(GOLD_ROOT / f"{name}.parquet", index=False)
+
+
+def _confirmed_links(links_df: pd.DataFrame) -> pd.DataFrame:
+    """Alias/exact/fuzzy only — "candidate" links are pending manual
+    review and must never count as confirmed attention/evidence."""
+    if links_df.empty:
+        return links_df
+    return links_df[links_df["match_method"] != "candidate"]
+
+
+def run_gold_analytics() -> None:
+    GOLD_ROOT.mkdir(parents=True, exist_ok=True)
+    silver = load_all_silver()
+    df = silver["signals"]
+    if df.empty:
+        _write_empty_gold()
         return
 
-    df = signals_df.copy()
+    df = df.copy()
     df["published_date"] = pd.to_datetime(df["published_at"], utc=True, errors="coerce").dt.date
+    dated = df.dropna(subset=["published_date"])
+    max_date = dated["published_date"].max() if not dated.empty else None
 
-    daily = (
-        df.dropna(subset=["published_date"])
-        .groupby(["published_date", "source_id", "signal_type"])
-        .size()
-        .reset_index(name="signal_count")
-    )
+    daily = dated.groupby(["published_date", "source_id", "signal_type"]).size().reset_index(name="signal_count")
     daily.to_parquet(GOLD_ROOT / "gold_signal_daily.parquet", index=False)
 
     source_dist = df.groupby("source_id").size().reset_index(name="signal_count")
     source_dist["share"] = source_dist["signal_count"] / source_dist["signal_count"].sum()
     source_dist.to_parquet(GOLD_ROOT / "gold_source_distribution.parquet", index=False)
 
-    links_path = SILVER_ROOT / "signal_entities.parquet"
-    if links_path.exists():
-        links_df = pd.read_parquet(links_path)
-        if not links_df.empty:
-            # "candidate" links are below the fuzzy-accept threshold and
-            # are queued for manual review (docs/data_model.md) — they
-            # must never count toward attention/momentum as if confirmed.
-            confirmed = links_df[links_df["match_method"] != "candidate"]
-            merged = confirmed.merge(df[["signal_id", "published_date"]], on="signal_id", how="left")
-            entity_attention = (
-                merged.dropna(subset=["published_date"])
-                .groupby(["published_date", "entity_id"])
-                .size()
-                .reset_index(name="signal_count")
+    confirmed = _confirmed_links(silver["signal_entities"])
+    entity_daily = pd.DataFrame(columns=["published_date", "entity_id", "signal_count"])
+    if not confirmed.empty:
+        merged = confirmed.merge(dated[["signal_id", "published_date", "source_id"]], on="signal_id", how="inner")
+        entity_daily = merged.groupby(["published_date", "entity_id"]).size().reset_index(name="signal_count")
+    entity_daily.to_parquet(GOLD_ROOT / "gold_entity_attention.parquet", index=False)
+
+    topics_df = silver["signal_topics"]
+    topic_daily = pd.DataFrame(columns=["published_date", "topic", "signal_count"])
+    if not topics_df.empty:
+        topic_merged = topics_df.merge(dated[["signal_id", "published_date"]], on="signal_id", how="inner")
+        topic_daily = topic_merged.groupby(["published_date", "topic"]).size().reset_index(name="signal_count")
+    topic_daily.to_parquet(GOLD_ROOT / "gold_topic_trends.parquet", index=False)
+
+    momentum_rows = []
+    if max_date is not None and not entity_daily.empty:
+        current_start = max_date - timedelta(days=6)
+        preceding_start = current_start - timedelta(days=7)
+        preceding_end = current_start - timedelta(days=1)
+        for entity_id, group in entity_daily.groupby("entity_id"):
+            current = group[group["published_date"] >= current_start]["signal_count"].sum()
+            preceding = group[
+                (group["published_date"] >= preceding_start) & (group["published_date"] <= preceding_end)
+            ]["signal_count"].sum()
+            earliest = group["published_date"].min()
+            if preceding == 0:
+                if earliest >= preceding_start:
+                    status, pct = "new_or_insufficient_history", None
+                else:
+                    status, pct = "insufficient_history", None
+            else:
+                status, pct = "measured", round((current - preceding) / preceding * 100, 1)
+            momentum_rows.append(
+                {
+                    "entity_id": entity_id,
+                    "current_period_count": int(current),
+                    "preceding_period_count": int(preceding),
+                    "momentum_pct": pct,
+                    "momentum_status": status,
+                }
             )
-            entity_attention.to_parquet(GOLD_ROOT / "gold_entity_attention.parquet", index=False)
-        else:
-            pd.DataFrame(columns=["published_date", "entity_id", "signal_count"]).to_parquet(
-                GOLD_ROOT / "gold_entity_attention.parquet", index=False
+    pd.DataFrame(momentum_rows, columns=EMPTY_GOLD_SCHEMAS["gold_entity_momentum"]).to_parquet(
+        GOLD_ROOT / "gold_entity_momentum.parquet", index=False
+    )
+
+    cross_source_rows = []
+    if not confirmed.empty:
+        merged = confirmed.merge(dated[["signal_id", "published_date", "source_id"]], on="signal_id", how="inner")
+        for (entity_id, date), group in merged.groupby(["entity_id", "published_date"]):
+            sources = sorted(group["source_id"].unique().tolist())
+            if len(sources) >= 2:
+                cross_source_rows.append(
+                    {"entity_id": entity_id, "published_date": date, "source_count": len(sources), "sources": ",".join(sources)}
+                )
+    pd.DataFrame(cross_source_rows, columns=EMPTY_GOLD_SCHEMAS["gold_cross_source_signals"]).to_parquet(
+        GOLD_ROOT / "gold_cross_source_signals.parquet", index=False
+    )
+
+    research_rows = []
+    papers = dated[dated["signal_type"] == "paper"]
+    if not papers.empty and not topics_df.empty:
+        paper_topics = topics_df.merge(papers[["signal_id", "published_date"]], on="signal_id", how="inner")
+        research_rows_df = paper_topics.groupby(["published_date", "topic"]).size().reset_index(name="paper_count")
+        research_rows = research_rows_df.to_dict("records")
+    pd.DataFrame(research_rows, columns=EMPTY_GOLD_SCHEMAS["gold_research_activity"]).to_parquet(
+        GOLD_ROOT / "gold_research_activity.parquet", index=False
+    )
+
+    dev_rows = []
+    metrics_df = silver["signal_metrics_snapshots"]
+    github_metrics = metrics_df[metrics_df["source_id"] == "github"] if not metrics_df.empty else metrics_df
+    if not github_metrics.empty:
+        repo_names = df[df["source_id"] == "github"].set_index("source_item_id")["title"].to_dict()
+        for (source_item_id, metric_name), group in github_metrics.groupby(["source_item_id", "metric_name"]):
+            ordered = group.sort_values("captured_at")
+            first_value = ordered.iloc[0]["metric_value"]
+            last_value = ordered.iloc[-1]["metric_value"]
+            if len(ordered) >= 2:
+                status, delta = "measured", last_value - first_value
+            else:
+                status, delta = "insufficient_history", None
+            dev_rows.append(
+                {
+                    "source_item_id": source_item_id,
+                    "repo_name": repo_names.get(source_item_id, source_item_id),
+                    "metric_name": metric_name,
+                    "first_value": first_value,
+                    "last_value": last_value,
+                    "delta": delta,
+                    "status": status,
+                }
             )
+    pd.DataFrame(dev_rows, columns=EMPTY_GOLD_SCHEMAS["gold_developer_activity"]).to_parquet(
+        GOLD_ROOT / "gold_developer_activity.parquet", index=False
+    )
 
 
 def main() -> None:
-    signals_df = build_silver()
-    build_gold(signals_df)
+    signals_df = run_normalization()
+    run_entity_resolution()
+    run_topic_classification()
+    run_relationship_derivation()
+    run_gold_analytics()
+
+    silver = load_all_silver()
     print(f"Silver signals: {len(signals_df)} rows")
+    for name in ["signal_entities", "signal_topics", "signal_relationships", "signal_metrics_snapshots"]:
+        print(f"Silver {name}: {len(silver[name])} rows")
     for path in sorted(GOLD_ROOT.glob("*.parquet")):
         print(f"Gold {path.name}: {len(pd.read_parquet(path))} rows")
 

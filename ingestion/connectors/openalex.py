@@ -1,0 +1,66 @@
+"""OpenAlex API connector (research papers).
+
+Verified: GET /works works unauthenticated; shares a per-IP daily
+budget without a key (docs/source_contracts.md). Incremental via
+publication_date, sorted desc so new papers surface first.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from ingestion.common.base import Connector, RawRecord, http_get_with_backoff, utc_now_iso
+
+OPENALEX_ENDPOINT = "https://api.openalex.org/works"
+DEFAULT_SEARCH = "large language model OR generative AI OR AI agent OR foundation model"
+SELECT_FIELDS = (
+    "id,doi,title,publication_date,authorships,cited_by_count,"
+    "primary_location,abstract_inverted_index"
+)
+
+
+class OpenAlexConnector(Connector):
+    source_id = "openalex"
+
+    def __init__(self, search: str = DEFAULT_SEARCH, per_page: int = 25):
+        self.search = search
+        self.per_page = per_page
+        self.api_key = os.environ.get("OPENALEX_API_KEY")
+
+    def fetch_since(self, checkpoint: dict[str, Any]) -> list[RawRecord]:
+        params = {
+            "search": self.search,
+            "sort": "publication_date:desc",
+            "per-page": self.per_page,
+            "select": SELECT_FIELDS,
+        }
+        if self.api_key:
+            params["api_key"] = self.api_key
+        resp = http_get_with_backoff(OPENALEX_ENDPOINT, params=params)
+        works = resp.json().get("results", [])
+
+        last_seen = checkpoint.get("last_publication_date_seen")
+        records: list[RawRecord] = []
+        for work in works:
+            pub_date = work.get("publication_date")
+            if last_seen and pub_date and pub_date <= last_seen:
+                continue
+            records.append(
+                RawRecord(
+                    source_id=self.source_id,
+                    source_item_id=work.get("id", ""),
+                    fetched_at=utc_now_iso(),
+                    payload=work,
+                )
+            )
+        return records
+
+    def next_checkpoint(
+        self, checkpoint: dict[str, Any], records: list[RawRecord]
+    ) -> dict[str, Any]:
+        last_seen = checkpoint.get("last_publication_date_seen")
+        for r in records:
+            pd = r.payload.get("publication_date")
+            if pd and (not last_seen or pd > last_seen):
+                last_seen = pd
+        return {"last_publication_date_seen": last_seen, "last_run_at": utc_now_iso()}

@@ -1,0 +1,17 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+node_modules
+frontend/node_modules
+frontend/dist
+data/bronze
+data/silver
+data/gold
+data/operations
+data/quality
+*.duckdb
+*.duckdb.wal
+.airflow
+ingestion/checkpoints/*.json
