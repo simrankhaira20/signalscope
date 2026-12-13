@@ -8,7 +8,7 @@ below) into real DAG tasks for Phase 3.
 from __future__ import annotations
 
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -78,6 +78,13 @@ def run_gold_analytics() -> None:
     df = df.copy()
     df["published_date"] = pd.to_datetime(df["published_at"], utc=True, errors="coerce").dt.date
     dated = df.dropna(subset=["published_date"])
+    # A published_date after today is invalid for every signal_type this
+    # pipeline tracks (news/model/repo/discussion/paper/social_post are
+    # all retrospective) — seen in practice from OpenAlex's forthcoming-
+    # issue cover dates. Left in, one such row pins max_date into the
+    # future and silently empties every entity's rolling momentum window.
+    today = datetime.now(timezone.utc).date()
+    dated = dated[dated["published_date"] <= today]
     max_date = dated["published_date"].max() if not dated.empty else None
 
     daily = dated.groupby(["published_date", "source_id", "signal_type"]).size().reset_index(name="signal_count")

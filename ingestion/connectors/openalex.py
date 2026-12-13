@@ -3,10 +3,19 @@
 Verified: GET /works works unauthenticated; shares a per-IP daily
 budget without a key (docs/source_contracts.md). Incremental via
 publication_date, sorted desc so new papers surface first.
+
+OpenAlex's publication_date is the journal/venue's cover date, which for
+forthcoming or in-press work is routinely months ahead of the actual
+index date — sorting desc with no upper bound surfaces exactly those
+far-future records first on every call, so the checkpoint's "last date
+seen" latches onto a bogus future date and the connector stops making
+incremental progress on real new work. A to_publication_date filter
+bounds the window to work that has genuinely been dated as of today.
 """
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from ingestion.common.base import Connector, RawRecord, http_get_with_backoff, utc_now_iso
@@ -28,11 +37,13 @@ class OpenAlexConnector(Connector):
         self.api_key = os.environ.get("OPENALEX_API_KEY")
 
     def fetch_since(self, checkpoint: dict[str, Any]) -> list[RawRecord]:
+        today = datetime.now(timezone.utc).date().isoformat()
         params = {
             "search": self.search,
             "sort": "publication_date:desc",
             "per-page": self.per_page,
             "select": SELECT_FIELDS,
+            "filter": f"to_publication_date:{today}",
         }
         if self.api_key:
             params["api_key"] = self.api_key

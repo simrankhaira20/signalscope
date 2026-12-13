@@ -40,12 +40,17 @@ def run_data_quality_checks() -> dict:
     checks["null_url_rate"] = round(float(signals["url"].isna().mean()), 4)
     checks["null_published_at_rate"] = round(float(signals["published_at"].isna().mean()), 4)
 
+    published = pd.to_datetime(signals["published_at"], utc=True, errors="coerce")
+    checks["future_published_at_count"] = int((published > pd.Timestamp.now(tz="UTC")).sum())
+
     missing_required = {
         field: int(signals[field].isna().sum()) for field in REQUIRED_FIELDS if field in signals.columns
     }
     checks["missing_required_field_counts"] = missing_required
-    checks["schema_check_passed"] = checks["duplicate_signal_id_count"] == 0 and all(
-        v == 0 for v in missing_required.values()
+    checks["schema_check_passed"] = (
+        checks["duplicate_signal_id_count"] == 0
+        and checks["future_published_at_count"] == 0
+        and all(v == 0 for v in missing_required.values())
     )
 
     checks["signals_per_source"] = signals.groupby("source_id").size().to_dict()

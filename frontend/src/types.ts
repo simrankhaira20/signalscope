@@ -149,6 +149,7 @@ export interface QualityReport {
   duplicate_signal_id_count?: number;
   null_url_rate?: number;
   null_published_at_rate?: number;
+  future_published_at_count?: number;
   schema_check_passed?: boolean;
   signals_per_source?: Record<string, number>;
   entity_resolution_coverage?: number;

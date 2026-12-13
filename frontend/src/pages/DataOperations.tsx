@@ -122,6 +122,10 @@ export default function DataOperations() {
                   </td>
                 </tr>
                 <tr>
+                  <td>Future-dated published_at</td>
+                  <td>{latest.future_published_at_count ?? "—"}</td>
+                </tr>
+                <tr>
                   <td>Entity resolution coverage</td>
                   <td>
                     {latest.entity_resolution_coverage !== undefined
