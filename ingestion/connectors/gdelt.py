@@ -94,10 +94,19 @@ class GdeltConnector(Connector):
     def next_checkpoint(
         self, checkpoint: dict[str, Any], records: list[RawRecord]
     ) -> dict[str, Any]:
-        seen_urls = set(checkpoint.get("seen_urls", []))
-        seen_urls.update(r.source_item_id for r in records)
+        # Kept as an ordered list, not a set: Python's set iteration
+        # order depends on PYTHONHASHSEED, which is randomized per
+        # process by default, so trimming via list(set(...))[-2000:]
+        # would evict a different, non-deterministic subset of
+        # previously-seen URLs on every process restart.
+        seen_urls = list(checkpoint.get("seen_urls", []))
+        already_seen = set(seen_urls)
+        for r in records:
+            if r.source_item_id not in already_seen:
+                seen_urls.append(r.source_item_id)
+                already_seen.add(r.source_item_id)
         # Cap the dedup set so the checkpoint file doesn't grow unbounded.
-        trimmed = list(seen_urls)[-2000:]
+        trimmed = seen_urls[-2000:]
         return {"seen_urls": trimmed, "last_run_at": utc_now_iso()}
 
     def fetch_range(self, start_date: str, end_date: str, max_records_per_query: int = 15) -> list[RawRecord]:

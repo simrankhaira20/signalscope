@@ -25,6 +25,18 @@ from rapidfuzz import fuzz
 SEED_PATH = Path(__file__).parent / "seed_entities.json"
 FUZZY_ACCEPT_THRESHOLD = 90
 CANDIDATE_THRESHOLD = 75
+# RapidFuzz's ratio() is unreliable at short string lengths: a single
+# character substitution in a 4-letter word always scores exactly 75
+# (= CANDIDATE_THRESHOLD) regardless of whether the two words are at all
+# related -- "beta"/"meta" and "grow"/"grok" both score 75.0 purely from
+# being four letters apart by one edit, not from any real similarity.
+# Below this length (of the shorter of the two strings being compared),
+# require full FUZZY_ACCEPT_THRESHOLD confidence instead of the lower
+# CANDIDATE_THRESHOLD, so short generic words can't flood the candidate
+# review queue with coincidental noise. Real entity-name typos are
+# usually caught fine at FUZZY_ACCEPT_THRESHOLD once the name is long
+# enough to carry real signal (e.g. "Antropic" vs "Anthropic" -> 94%).
+SHORT_STRING_FUZZY_FLOOR = 6
 
 
 def load_seed_entities() -> list[dict[str, Any]]:
@@ -52,8 +64,11 @@ def _tokenize_candidates(text: str) -> list[str]:
     # high RapidFuzz ratios against short aliases like "xAI" purely from
     # edit-distance-on-short-strings, not real similarity. Alias/exact
     # matching already catches real short-name mentions exactly, so
-    # fuzzy matching doesn't need to cover them.
-    return [c for c in candidates if len(c) >= 4]
+    # fuzzy matching doesn't need to cover them. Sorted so candidate
+    # ordering is deterministic regardless of PYTHONHASHSEED (set
+    # iteration order is hash-randomized per process) -- see
+    # resolve_signal_entities for why that matters.
+    return sorted(c for c in candidates if len(c) >= 4)
 
 
 def resolve_signal_entities(
@@ -61,7 +76,10 @@ def resolve_signal_entities(
 ) -> list[dict[str, Any]]:
     entities = entities or load_seed_entities()
     alias_index = _build_alias_index(entities)
-    all_aliases = list(alias_index.keys())
+    # Sorted so alias-iteration order (and therefore which alias "wins" a
+    # tied fuzzy score) is deterministic, not dependent on dict/set
+    # iteration order or PYTHONHASHSEED.
+    all_aliases = sorted(alias_index.keys())
 
     links: list[dict[str, Any]] = []
     for signal in signals:
@@ -70,7 +88,8 @@ def resolve_signal_entities(
 
         # 1 & 2: exact / alias match (word-boundary substring on normalized text)
         normalized_text = text.lower()
-        for alias, entity_id in alias_index.items():
+        for alias in all_aliases:
+            entity_id = alias_index[alias]
             if re.search(rf"\b{re.escape(alias)}\b", normalized_text):
                 links.append(
                     {
@@ -82,27 +101,43 @@ def resolve_signal_entities(
                 )
                 matched_entity_ids.add(entity_id)
 
-        # 3: RapidFuzz normalized fuzzy match on remaining candidate phrases
+        # 3: RapidFuzz normalized fuzzy match on remaining candidate
+        # phrases. Collect every candidate phrase's best-matching entity
+        # first, keeping only the single highest-confidence match per
+        # entity across the whole signal, THEN decide what to keep --
+        # so which candidate phrase happened to be considered first can
+        # never change which match (or which confidence/method) is kept.
+        best_per_entity: dict[str, tuple[str, float]] = {}
         for candidate in _tokenize_candidates(text):
+            candidate_lower = candidate.lower()
             best_alias, best_score = None, 0.0
             for alias in all_aliases:
-                score = fuzz.ratio(candidate.lower(), alias)
+                score = fuzz.ratio(candidate_lower, alias)
                 if score > best_score:
                     best_alias, best_score = alias, score
-            if best_score < CANDIDATE_THRESHOLD or best_alias is None:
+            if best_alias is None:
                 continue
             entity_id = alias_index[best_alias]
             if entity_id in matched_entity_ids:
                 continue  # already confirmed via alias match
-            method = "fuzzy" if best_score >= FUZZY_ACCEPT_THRESHOLD else "candidate"
+            min_len = min(len(candidate_lower), len(best_alias))
+            threshold = FUZZY_ACCEPT_THRESHOLD if min_len <= SHORT_STRING_FUZZY_FLOOR else CANDIDATE_THRESHOLD
+            if best_score < threshold:
+                continue
+            current = best_per_entity.get(entity_id)
+            if current is None or best_score > current[1]:
+                best_per_entity[entity_id] = (best_alias, best_score)
+
+        for entity_id in sorted(best_per_entity):
+            _, score = best_per_entity[entity_id]
+            method = "fuzzy" if score >= FUZZY_ACCEPT_THRESHOLD else "candidate"
             links.append(
                 {
                     "signal_id": signal["signal_id"],
                     "entity_id": entity_id,
-                    "confidence": round(best_score / 100, 3),
+                    "confidence": round(score / 100, 3),
                     "match_method": method,
                 }
             )
-            matched_entity_ids.add(entity_id)
 
     return links

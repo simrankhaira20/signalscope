@@ -40,7 +40,15 @@ def run_data_quality_checks() -> dict:
     checks["null_url_rate"] = round(float(signals["url"].isna().mean()), 4)
     checks["null_published_at_rate"] = round(float(signals["published_at"].isna().mean()), 4)
 
-    published = pd.to_datetime(signals["published_at"], utc=True, errors="coerce")
+    # format="ISO8601" is required, not optional: published_at mixes
+    # date-only strings (openalex) with full ISO datetimes (every other
+    # source). Without an explicit format, pandas infers one format from
+    # the first value and silently coerces every non-matching row to NaT
+    # instead of parsing it -- verified against this project's actual
+    # data, this previously dropped ~half of all rows (every openalex,
+    # huggingface, and bluesky record) to NaT, which also meant a
+    # future-dated record from any of those sources went undetected here.
+    published = pd.to_datetime(signals["published_at"], utc=True, errors="coerce", format="ISO8601")
     checks["future_published_at_count"] = int((published > pd.Timestamp.now(tz="UTC")).sum())
 
     missing_required = {
@@ -68,7 +76,7 @@ def run_data_quality_checks() -> dict:
         checks["candidate_match_rate"] = 0.0
         checks["match_method_counts"] = {}
 
-    discovered = pd.to_datetime(signals["discovered_at"], utc=True, errors="coerce")
+    discovered = pd.to_datetime(signals["discovered_at"], utc=True, errors="coerce", format="ISO8601")
     latest_discovered = discovered.max()
     if pd.notna(latest_discovered):
         freshness_seconds = (datetime.now(timezone.utc) - latest_discovered.to_pydatetime()).total_seconds()

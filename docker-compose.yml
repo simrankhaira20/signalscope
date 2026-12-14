@@ -16,7 +16,13 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-signalscope}
       POSTGRES_USER: ${POSTGRES_USER:-signalscope}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-signalscope}
+      # No fallback default: POSTGRES_PASSWORD previously defaulted to
+      # the literal string "signalscope" (a credential value sitting in
+      # version control) whenever it wasn't set in .env, with port 5432
+      # also published to the host. ${VAR:?msg} fails docker compose up
+      # immediately with a clear message instead of silently starting a
+      # database with a guessable, publicly-visible password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env before running docker compose}
     ports:
       - "5432:5432"
     volumes:

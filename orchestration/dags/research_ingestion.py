@@ -10,19 +10,19 @@ from datetime import datetime
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
-from common import BRONZE_DATASETS, DEFAULT_ARGS
+from common import BRONZE_DATASETS, DEFAULT_ARGS, run_connector
 
 
 def _run_openalex() -> dict:
     from ingestion.connectors.openalex import OpenAlexConnector
 
-    return OpenAlexConnector().run()
+    return run_connector(OpenAlexConnector())
 
 
 def _run_arxiv() -> dict:
     from ingestion.connectors.arxiv import ArxivConnector
 
-    return ArxivConnector().run()
+    return run_connector(ArxivConnector())
 
 
 with DAG(

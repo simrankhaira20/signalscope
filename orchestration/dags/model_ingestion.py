@@ -6,13 +6,13 @@ from datetime import datetime
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
-from common import BRONZE_DATASETS, DEFAULT_ARGS
+from common import BRONZE_DATASETS, DEFAULT_ARGS, run_connector
 
 
 def _run() -> dict:
     from ingestion.connectors.huggingface import HuggingFaceConnector
 
-    return HuggingFaceConnector().run()
+    return run_connector(HuggingFaceConnector())
 
 
 with DAG(

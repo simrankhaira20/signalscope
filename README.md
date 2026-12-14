@@ -125,7 +125,8 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
   zero, one, or several topics.
 - **Entity relationships**: seeded known facts (OpenAI → GPT-4, Anthropic
   → Claude, …) plus co-occurrence relationships derived per-source
-  (`model_has_repo`, `model_has_paper`, `org_announces`, `related_signal`).
+  (`model_has_repo`, `model_has_paper` only when the org/model pair is an
+  independently confirmed producer relationship, else `related_signal`).
 - **Apache Airflow**, 11 DAGs (`news_ingestion`, `model_ingestion`,
   `github_ingestion`, `hackernews_ingestion`, `research_ingestion`,
   `social_ingestion`, `silver_normalization`, `entity_resolution`,
@@ -142,15 +143,18 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
 - **React + TypeScript** frontend, five pages sharing one global filter
   bar: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal
   Explorer, Data Operations.
-- **58 pytest tests**: connector/parsing/schema, dedup, entity
+- **102 pytest tests**: connector/parsing/schema, dedup, entity
   resolution, topic classification, relationships, metrics, Airflow DAG
-  integrity, and integration/idempotency tests run against real ingested
-  data (not fixtures) — including regression tests for real bugs this
-  build found and fixed by actually exercising the system: a DuckDB
-  cursor-description staleness bug in the API, a signal-identity bug
-  where re-normalizing Bronze reassigned random IDs to already-seen
-  signals, and an OpenAlex future-dated-paper bug that silently zeroed
-  out every entity's momentum calculation.
+  integrity, API validation/health, and integration/idempotency tests run
+  against real ingested data (not fixtures) — including regression tests
+  for real bugs found and fixed by actually exercising the system: a
+  DuckDB cursor-description staleness bug in the API, a signal-identity
+  bug where re-normalizing Bronze reassigned random IDs to already-seen
+  signals, an OpenAlex future-dated-paper bug that silently zeroed out
+  every entity's momentum calculation, a `pd.to_datetime` format-inference
+  bug that silently dropped ~50% of real rows from every Gold table, and
+  a secrets-redaction bug where a failed OpenAlex request could leak its
+  API key into the Data Operations page.
 
 ## Project structure
 
@@ -165,10 +169,10 @@ processing/gold/         build_gold.py — Silver → aggregated Gold tables
 processing/quality/      checks.py — real measured data-quality metrics
 orchestration/dags/      the 11 Airflow DAGs
 database/schemas/        DuckDB views over Gold/Silver Parquet
-api/main.py               FastAPI app, all 18 endpoints
+api/main.py               FastAPI app, all 21 endpoints
 frontend/src/pages/       the 5 pages
 frontend/src/context/     FilterContext — the shared global filter state
-tests/                    55 tests, several run against real on-disk data
+tests/                    102 tests, several run against real on-disk data
 docs/                     product spec, architecture, data model, source
                           contracts, implementation plan/status
 ```
@@ -199,10 +203,17 @@ cp .env.example .env   # GITHUB_TOKEN raises GitHub's 60/hr unauthenticated cap 
    ```bash
    uvicorn api.main:app --reload
    ```
+   CORS origins default to the local dev frontend ports; override with
+   `CORS_ALLOW_ORIGINS` (comma-separated) for any other deployment.
 5. **Run the frontend**:
    ```bash
    cd frontend && npm install && npm run dev
    ```
+   In dev mode this defaults to `http://localhost:8000`. For a production
+   build, `VITE_API_BASE` must be set explicitly (e.g. in `.env.production`
+   or the build environment) — there's no production fallback, so a build
+   with it unset fails loudly in the browser console rather than silently
+   calling `localhost` from someone else's machine.
 
 ## Backfilling historical data
 

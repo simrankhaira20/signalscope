@@ -18,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from processing.silver.pipeline import (
+    _atomic_write_parquet,
     load_all_silver,
     run_entity_resolution,
     run_normalization,
@@ -32,12 +33,14 @@ EMPTY_GOLD_SCHEMAS = {
     "gold_source_distribution": ["source_id", "signal_count", "share"],
     "gold_entity_attention": ["published_date", "entity_id", "signal_count"],
     "gold_topic_trends": ["published_date", "topic", "signal_count"],
+    "gold_source_freshness": ["source_id", "latest_published_date", "days_stale"],
     "gold_entity_momentum": [
         "entity_id",
         "current_period_count",
         "preceding_period_count",
         "momentum_pct",
         "momentum_status",
+        "entity_anchor_date",
     ],
     "gold_cross_source_signals": ["entity_id", "published_date", "source_count", "sources"],
     "gold_research_activity": ["published_date", "topic", "paper_count"],
@@ -56,7 +59,7 @@ EMPTY_GOLD_SCHEMAS = {
 def _write_empty_gold() -> None:
     GOLD_ROOT.mkdir(parents=True, exist_ok=True)
     for name, cols in EMPTY_GOLD_SCHEMAS.items():
-        pd.DataFrame(columns=cols).to_parquet(GOLD_ROOT / f"{name}.parquet", index=False)
+        _atomic_write_parquet(pd.DataFrame(columns=cols), GOLD_ROOT / f"{name}.parquet")
 
 
 def _confirmed_links(links_df: pd.DataFrame) -> pd.DataFrame:
@@ -76,7 +79,14 @@ def run_gold_analytics() -> None:
         return
 
     df = df.copy()
-    df["published_date"] = pd.to_datetime(df["published_at"], utc=True, errors="coerce").dt.date
+    # format="ISO8601" is required, not optional: published_at mixes
+    # date-only strings (openalex) with full ISO datetimes (every other
+    # source). Without an explicit format, pandas infers one format from
+    # the first value and silently coerces every non-matching row to NaT
+    # instead of parsing it -- verified against this project's actual
+    # data, this previously dropped ~half of all rows (every openalex,
+    # huggingface, and bluesky record) out of every Gold table below.
+    df["published_date"] = pd.to_datetime(df["published_at"], utc=True, errors="coerce", format="ISO8601").dt.date
     dated = df.dropna(subset=["published_date"])
     # A published_date after today is invalid for every signal_type this
     # pipeline tracks (news/model/repo/discussion/paper/social_post are
@@ -85,35 +95,63 @@ def run_gold_analytics() -> None:
     # future and silently empties every entity's rolling momentum window.
     today = datetime.now(timezone.utc).date()
     dated = dated[dated["published_date"] <= today]
-    max_date = dated["published_date"].max() if not dated.empty else None
 
     daily = dated.groupby(["published_date", "source_id", "signal_type"]).size().reset_index(name="signal_count")
-    daily.to_parquet(GOLD_ROOT / "gold_signal_daily.parquet", index=False)
+    _atomic_write_parquet(daily, GOLD_ROOT / "gold_signal_daily.parquet")
 
     source_dist = df.groupby("source_id").size().reset_index(name="signal_count")
     source_dist["share"] = source_dist["signal_count"] / source_dist["signal_count"].sum()
-    source_dist.to_parquet(GOLD_ROOT / "gold_source_distribution.parquet", index=False)
+    _atomic_write_parquet(source_dist, GOLD_ROOT / "gold_source_distribution.parquet")
+
+    # Sources update on very different real-world cadences (3 of 7 can
+    # only ever return a "live edge" with no backfill, so a source that
+    # hasn't been re-ingested recently falls behind the others) --
+    # surfaced here so staleness in one source is visible rather than
+    # silently misread downstream as a drop in real-world attention.
+    freshness_rows = []
+    if not dated.empty:
+        for source_id, latest_date in dated.groupby("source_id")["published_date"].max().items():
+            freshness_rows.append(
+                {
+                    "source_id": source_id,
+                    "latest_published_date": latest_date,
+                    "days_stale": (today - latest_date).days,
+                }
+            )
+    _atomic_write_parquet(
+        pd.DataFrame(freshness_rows, columns=EMPTY_GOLD_SCHEMAS["gold_source_freshness"]),
+        GOLD_ROOT / "gold_source_freshness.parquet",
+    )
 
     confirmed = _confirmed_links(silver["signal_entities"])
     entity_daily = pd.DataFrame(columns=["published_date", "entity_id", "signal_count"])
     if not confirmed.empty:
         merged = confirmed.merge(dated[["signal_id", "published_date", "source_id"]], on="signal_id", how="inner")
         entity_daily = merged.groupby(["published_date", "entity_id"]).size().reset_index(name="signal_count")
-    entity_daily.to_parquet(GOLD_ROOT / "gold_entity_attention.parquet", index=False)
+    _atomic_write_parquet(entity_daily, GOLD_ROOT / "gold_entity_attention.parquet")
 
     topics_df = silver["signal_topics"]
     topic_daily = pd.DataFrame(columns=["published_date", "topic", "signal_count"])
     if not topics_df.empty:
         topic_merged = topics_df.merge(dated[["signal_id", "published_date"]], on="signal_id", how="inner")
         topic_daily = topic_merged.groupby(["published_date", "topic"]).size().reset_index(name="signal_count")
-    topic_daily.to_parquet(GOLD_ROOT / "gold_topic_trends.parquet", index=False)
+    _atomic_write_parquet(topic_daily, GOLD_ROOT / "gold_topic_trends.parquet")
 
     momentum_rows = []
-    if max_date is not None and not entity_daily.empty:
-        current_start = max_date - timedelta(days=6)
-        preceding_start = current_start - timedelta(days=7)
-        preceding_end = current_start - timedelta(days=1)
+    if not entity_daily.empty:
+        # Anchored to each entity's OWN latest signal, not the shared
+        # cross-source max_date: an entity whose signals live mostly in
+        # a source that simply hasn't been re-ingested recently (while
+        # a different, more frequently-refreshed source keeps pushing
+        # the global max_date forward) would otherwise show a false
+        # "current_period_count == 0" collapse purely from that other
+        # source's freshness, misread as declining attention rather
+        # than what it actually is -- a stale source.
         for entity_id, group in entity_daily.groupby("entity_id"):
+            entity_anchor_date = group["published_date"].max()
+            current_start = entity_anchor_date - timedelta(days=6)
+            preceding_start = current_start - timedelta(days=7)
+            preceding_end = current_start - timedelta(days=1)
             current = group[group["published_date"] >= current_start]["signal_count"].sum()
             preceding = group[
                 (group["published_date"] >= preceding_start) & (group["published_date"] <= preceding_end)
@@ -133,10 +171,12 @@ def run_gold_analytics() -> None:
                     "preceding_period_count": int(preceding),
                     "momentum_pct": pct,
                     "momentum_status": status,
+                    "entity_anchor_date": entity_anchor_date,
                 }
             )
-    pd.DataFrame(momentum_rows, columns=EMPTY_GOLD_SCHEMAS["gold_entity_momentum"]).to_parquet(
-        GOLD_ROOT / "gold_entity_momentum.parquet", index=False
+    _atomic_write_parquet(
+        pd.DataFrame(momentum_rows, columns=EMPTY_GOLD_SCHEMAS["gold_entity_momentum"]),
+        GOLD_ROOT / "gold_entity_momentum.parquet",
     )
 
     cross_source_rows = []
@@ -148,8 +188,9 @@ def run_gold_analytics() -> None:
                 cross_source_rows.append(
                     {"entity_id": entity_id, "published_date": date, "source_count": len(sources), "sources": ",".join(sources)}
                 )
-    pd.DataFrame(cross_source_rows, columns=EMPTY_GOLD_SCHEMAS["gold_cross_source_signals"]).to_parquet(
-        GOLD_ROOT / "gold_cross_source_signals.parquet", index=False
+    _atomic_write_parquet(
+        pd.DataFrame(cross_source_rows, columns=EMPTY_GOLD_SCHEMAS["gold_cross_source_signals"]),
+        GOLD_ROOT / "gold_cross_source_signals.parquet",
     )
 
     research_rows = []
@@ -158,8 +199,9 @@ def run_gold_analytics() -> None:
         paper_topics = topics_df.merge(papers[["signal_id", "published_date"]], on="signal_id", how="inner")
         research_rows_df = paper_topics.groupby(["published_date", "topic"]).size().reset_index(name="paper_count")
         research_rows = research_rows_df.to_dict("records")
-    pd.DataFrame(research_rows, columns=EMPTY_GOLD_SCHEMAS["gold_research_activity"]).to_parquet(
-        GOLD_ROOT / "gold_research_activity.parquet", index=False
+    _atomic_write_parquet(
+        pd.DataFrame(research_rows, columns=EMPTY_GOLD_SCHEMAS["gold_research_activity"]),
+        GOLD_ROOT / "gold_research_activity.parquet",
     )
 
     dev_rows = []
@@ -186,8 +228,9 @@ def run_gold_analytics() -> None:
                     "status": status,
                 }
             )
-    pd.DataFrame(dev_rows, columns=EMPTY_GOLD_SCHEMAS["gold_developer_activity"]).to_parquet(
-        GOLD_ROOT / "gold_developer_activity.parquet", index=False
+    _atomic_write_parquet(
+        pd.DataFrame(dev_rows, columns=EMPTY_GOLD_SCHEMAS["gold_developer_activity"]),
+        GOLD_ROOT / "gold_developer_activity.parquet",
     )
 
 

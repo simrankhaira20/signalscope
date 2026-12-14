@@ -20,10 +20,20 @@ export default function EntityExplorer() {
       setResults([]);
       return;
     }
+    const controller = new AbortController();
     const handle = setTimeout(() => {
-      api.searchEntities(query).then(setResults).catch(() => setResults([]));
+      api
+        .searchEntities(query, 20, controller.signal)
+        .then(setResults)
+        .catch((err: Error) => {
+          if (err.name === "AbortError") return;
+          setResults([]);
+        });
     }, 200);
-    return () => clearTimeout(handle);
+    return () => {
+      clearTimeout(handle);
+      controller.abort();
+    };
   }, [query]);
 
   useEffect(() => {
@@ -31,13 +41,25 @@ export default function EntityExplorer() {
       setProfile(null);
       return;
     }
+    // Clicking a second search result before the first entity's profile
+    // finishes loading fires a second fetch; without this, if the first
+    // (now-superseded) entity's request resolves after the second one,
+    // the slower response would overwrite the profile the URL/UI has
+    // already moved on to.
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     api
-      .entityProfile(entityId)
+      .entityProfile(entityId, controller.signal)
       .then(setProfile)
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch((err: Error) => {
+        if (err.name === "AbortError") return;
+        setError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [entityId]);
 
   return (

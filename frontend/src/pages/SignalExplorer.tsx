@@ -26,22 +26,39 @@ export default function SignalExplorer() {
   }, [filters.source, filters.signalType, filters.dateFrom, filters.dateTo, topic, q]);
 
   useEffect(() => {
+    // Typing in the search box (q) re-fires this on every keystroke with
+    // no debounce, so without cancellation an earlier, slower request
+    // (e.g. for "G") could resolve after a later one (e.g. "GPT") and
+    // overwrite the screen with stale results for what's no longer in
+    // the search box. AbortController both cancels the superseded
+    // request and lets the cleanup-aborted fetch's rejection be told
+    // apart from a real error below.
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     api
-      .listSignals({
-        source: filters.source ?? undefined,
-        signal_type: filters.signalType ?? undefined,
-        date_from: filters.dateFrom ?? undefined,
-        date_to: filters.dateTo ?? undefined,
-        topic: topic ?? undefined,
-        q: q || undefined,
-        limit: PAGE_SIZE,
-        offset,
-      })
+      .listSignals(
+        {
+          source: filters.source ?? undefined,
+          signal_type: filters.signalType ?? undefined,
+          date_from: filters.dateFrom ?? undefined,
+          date_to: filters.dateTo ?? undefined,
+          topic: topic ?? undefined,
+          q: q || undefined,
+          limit: PAGE_SIZE,
+          offset,
+        },
+        controller.signal
+      )
       .then(setData)
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch((err: Error) => {
+        if (err.name === "AbortError") return;
+        setError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [filters.source, filters.signalType, filters.dateFrom, filters.dateTo, topic, q, offset]);
 
   const totalPages = data ? Math.ceil(data.total / PAGE_SIZE) : 0;

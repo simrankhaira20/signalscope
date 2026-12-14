@@ -14,11 +14,15 @@ for the story — this comment is the fix, not a hypothetical concern).
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import duckdb
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -30,15 +34,49 @@ from processing.entity_resolution.resolve import load_seed_entities
 DB_PATH = REPO_ROOT / "data" / "signalscope.duckdb"
 OPERATIONS_ROOT = REPO_ROOT / "data" / "operations"
 QUALITY_ROOT = REPO_ROOT / "data" / "quality"
+GOLD_ROOT = REPO_ROOT / "data" / "gold"
+
+# A single "top N" / pagination ceiling, applied consistently below via
+# Query(..., le=MAX_LIMIT) -- without it, limit=999999999 returned 200
+# with the whole table in one response (verified against the real
+# running API: /api/signals?limit=999999999), and limit=-1 fell straight
+# through to DuckDB as a 500 (verified: /api/signals?limit=-1&offset=-5).
+# FastAPI/pydantic validates these before a handler ever runs, so an
+# out-of-range value now gets a clean 422 instead of either of those.
+MAX_LIMIT = 500
+
+_START_TIME = time.monotonic()
+
+# SignalScope's CORS origins default to the local dev frontend ports;
+# override with a comma-separated list via env var for any other
+# deployment (e.g. CORS_ALLOW_ORIGINS="https://app.example.com").
+_default_origins = "http://localhost:5173,http://localhost:3000"
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("CORS_ALLOW_ORIGINS", _default_origins).split(",") if o.strip()]
 
 app = FastAPI(title="SignalScope API", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET"],
     allow_headers=["*"],
 )
+
+
+def _validate_date_param(value: str | None, param_name: str) -> str | None:
+    """date_from/date_to used to go straight into a SQL comparison with
+    no validation: against a DATE-typed Gold column this raised an
+    unhandled 500 (verified: /api/trends/topics?date_from=garbage), and
+    against signals.published_at (stored as text) it silently matched
+    nothing and returned 200 with an empty result -- a typo looked
+    identical to "no data for that range." Both become a clean 400."""
+    if value is None:
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{param_name} must be an ISO date (YYYY-MM-DD), got {value!r}")
+    return value
 
 _connection: duckdb.DuckDBPyConnection | None = None
 
@@ -122,7 +160,7 @@ def source_distribution():
 
 
 @app.get("/api/overview/recent_signals")
-def recent_signals(limit: int = 25):
+def recent_signals(limit: int = Query(default=25, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT signal_id, source_id, signal_type, title, url, author, published_at "
@@ -134,7 +172,7 @@ def recent_signals(limit: int = 25):
 
 
 @app.get("/api/overview/top_entities")
-def top_entities(limit: int = 10):
+def top_entities(limit: int = Query(default=10, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT ea.entity_id, e.canonical_name, e.entity_type, sum(ea.signal_count) AS total_mentions "
@@ -146,7 +184,7 @@ def top_entities(limit: int = 10):
 
 
 @app.get("/api/overview/trending_topics")
-def trending_topics(limit: int = 8):
+def trending_topics(limit: int = Query(default=8, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT topic, sum(signal_count) AS total FROM gold_topic_trends "
@@ -163,6 +201,7 @@ def trending_topics(limit: int = 8):
 
 @app.get("/api/trends/topics")
 def topic_trends(topic: str | None = None, date_from: str | None = None):
+    date_from = _validate_date_param(date_from, "date_from")
     cur = get_cursor()
     conditions = []
     params: list[str] = []
@@ -181,7 +220,7 @@ def topic_trends(topic: str | None = None, date_from: str | None = None):
 
 
 @app.get("/api/trends/momentum")
-def entity_momentum(limit: int = 20):
+def entity_momentum(limit: int = Query(default=20, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT m.entity_id, e.canonical_name, e.entity_type, m.current_period_count, "
@@ -194,7 +233,7 @@ def entity_momentum(limit: int = 20):
 
 
 @app.get("/api/trends/cross_source")
-def cross_source_signals(limit: int = 20):
+def cross_source_signals(limit: int = Query(default=20, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT cs.entity_id, e.canonical_name, cs.published_date, cs.source_count, cs.sources "
@@ -226,7 +265,7 @@ def compare_entities(ids: str = Query(..., description="comma-separated entity_i
 
 
 @app.get("/api/entities/search")
-def search_entities(q: str = "", limit: int = 20):
+def search_entities(q: str = "", limit: int = Query(default=20, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT entity_id, canonical_name, entity_type FROM entities "
@@ -333,9 +372,11 @@ def list_signals(
     date_from: str | None = None,
     date_to: str | None = None,
     primary_only: bool = True,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
 ):
+    date_from = _validate_date_param(date_from, "date_from")
+    date_to = _validate_date_param(date_to, "date_to")
     cur = get_cursor()
     where = ["1=1"]
     params: list[Any] = []
@@ -448,7 +489,7 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 @app.get("/api/operations/runs")
-def pipeline_runs(limit: int = 100):
+def pipeline_runs(limit: int = Query(default=100, ge=1, le=MAX_LIMIT)):
     runs = _read_jsonl(OPERATIONS_ROOT / "pipeline_runs.jsonl")
     runs.sort(key=lambda r: r.get("logged_at", ""), reverse=True)
     return runs[:limit]
@@ -474,7 +515,7 @@ def operations_summary():
 
 
 @app.get("/api/operations/quality")
-def quality_history(limit: int = 50):
+def quality_history(limit: int = Query(default=50, ge=1, le=MAX_LIMIT)):
     history = _read_jsonl(QUALITY_ROOT / "history.jsonl")
     history.sort(key=lambda r: r.get("run_at", ""), reverse=True)
     latest_path = QUALITY_ROOT / "latest_report.json"
@@ -485,3 +526,49 @@ def quality_history(limit: int = 50):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/health/live")
+def health_live():
+    """Liveness: is the process itself up and able to respond at all --
+    no DB or filesystem access, so this can't report "down" just because
+    a dependency is slow, only because the process genuinely can't
+    respond."""
+    return {"status": "ok", "uptime_seconds": round(time.monotonic() - _START_TIME, 1)}
+
+
+@app.get("/api/health/ready")
+def health_ready():
+    """Readiness: can this instance actually serve a real request right
+    now -- DB connection open and a representative view query succeeds.
+    Distinct from liveness: a process can be alive but not ready (DB
+    still initializing, or the startup event hasn't run)."""
+    if _connection is None:
+        raise HTTPException(status_code=503, detail="DB connection not initialized")
+    try:
+        get_cursor().execute("SELECT count(*) FROM signals").fetchone()
+    except Exception as exc:  # noqa: BLE001 - readiness probe: report, don't crash
+        raise HTTPException(status_code=503, detail=f"DB not ready: {exc}") from exc
+    return {"status": "ok"}
+
+
+@app.get("/api/health/freshness")
+def health_freshness():
+    """How stale each source's data is, from the same
+    gold_source_freshness table the Data Operations page reads --
+    answers "is this instance up" and "is the data it's serving current"
+    as two different questions, since a perfectly healthy API can still
+    be serving days-old data if ingestion has stalled."""
+    path = GOLD_ROOT / "gold_source_freshness.parquet"
+    if not path.exists():
+        return {"sources": [], "checked_at": datetime.now(timezone.utc).isoformat()}
+    freshness = pd.read_parquet(path)
+    sources = [
+        {
+            "source_id": row["source_id"],
+            "latest_published_date": str(row["latest_published_date"]),
+            "days_stale": int(row["days_stale"]),
+        }
+        for _, row in freshness.iterrows()
+    ]
+    return {"sources": sources, "checked_at": datetime.now(timezone.utc).isoformat()}

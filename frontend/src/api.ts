@@ -16,10 +16,35 @@ import type {
   TrendingTopic,
 } from "./types";
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
+// No default: a production build must set this explicitly. Falling
+// back to localhost here used to mean a misconfigured prod build would
+// silently try to call a developer's own machine instead of failing at
+// build/boot time where the mistake is obvious.
+const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.DEV ? "http://localhost:8000" : "");
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`);
+if (!API_BASE && !import.meta.env.DEV) {
+  // eslint-disable-next-line no-console
+  console.error("VITE_API_BASE is not set — every API call will fail. Set it in the production build environment.");
+}
+
+type QueryValue = string | number | boolean | undefined | null;
+
+// Every endpoint with query params builds them the same way, via
+// URLSearchParams, instead of some methods hand-interpolating template
+// strings (which skips encoding entirely for things like
+// compareEntities' comma-joined ids) while others used URLSearchParams
+// — one consistent, always-encoded path for every call.
+function buildQuery(params: Record<string, QueryValue>): string {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
+  }
+  const qs = query.toString();
+  return qs ? `?${qs}` : "";
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, { signal });
   if (!res.ok) {
     throw new Error(`${path} -> HTTP ${res.status}`);
   }
@@ -27,37 +52,41 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 export const api = {
-  totals: () => getJson<OverviewTotals>("/api/overview/totals"),
-  sourceDistribution: () => getJson<SourceDistributionRow[]>("/api/overview/source_distribution"),
-  recentSignals: (limit = 25) => getJson<RecentSignal[]>(`/api/overview/recent_signals?limit=${limit}`),
-  topEntities: (limit = 10) => getJson<TopEntity[]>(`/api/overview/top_entities?limit=${limit}`),
-  trendingTopics: (limit = 8) => getJson<TrendingTopic[]>(`/api/overview/trending_topics?limit=${limit}`),
+  totals: (signal?: AbortSignal) => getJson<OverviewTotals>("/api/overview/totals", signal),
+  sourceDistribution: (signal?: AbortSignal) =>
+    getJson<SourceDistributionRow[]>("/api/overview/source_distribution", signal),
+  recentSignals: (limit = 25, signal?: AbortSignal) =>
+    getJson<RecentSignal[]>(`/api/overview/recent_signals${buildQuery({ limit })}`, signal),
+  topEntities: (limit = 10, signal?: AbortSignal) =>
+    getJson<TopEntity[]>(`/api/overview/top_entities${buildQuery({ limit })}`, signal),
+  trendingTopics: (limit = 8, signal?: AbortSignal) =>
+    getJson<TrendingTopic[]>(`/api/overview/trending_topics${buildQuery({ limit })}`, signal),
 
-  filterOptions: () => getJson<FilterOptions>("/api/filters/options"),
+  filterOptions: (signal?: AbortSignal) => getJson<FilterOptions>("/api/filters/options", signal),
 
-  topicTrends: (topic?: string, dateFrom?: string) => {
-    const params = new URLSearchParams();
-    if (topic) params.set("topic", topic);
-    if (dateFrom) params.set("date_from", dateFrom);
-    const qs = params.toString();
-    return getJson<TopicTrendPoint[]>(`/api/trends/topics${qs ? `?${qs}` : ""}`);
-  },
-  entityMomentum: (limit = 20) => getJson<EntityMomentum[]>(`/api/trends/momentum?limit=${limit}`),
-  crossSourceSignals: (limit = 20) => getJson<CrossSourceSignal[]>(`/api/trends/cross_source?limit=${limit}`),
-  compareEntities: (ids: string[]) => getJson<{ published_date: string; entity_id: string; signal_count: number }[]>(`/api/entities/compare?ids=${ids.join(",")}`),
+  topicTrends: (topic?: string, dateFrom?: string, signal?: AbortSignal) =>
+    getJson<TopicTrendPoint[]>(`/api/trends/topics${buildQuery({ topic, date_from: dateFrom })}`, signal),
+  entityMomentum: (limit = 20, signal?: AbortSignal) =>
+    getJson<EntityMomentum[]>(`/api/trends/momentum${buildQuery({ limit })}`, signal),
+  crossSourceSignals: (limit = 20, signal?: AbortSignal) =>
+    getJson<CrossSourceSignal[]>(`/api/trends/cross_source${buildQuery({ limit })}`, signal),
+  compareEntities: (ids: string[], signal?: AbortSignal) =>
+    getJson<{ published_date: string; entity_id: string; signal_count: number }[]>(
+      `/api/entities/compare${buildQuery({ ids: ids.join(",") })}`,
+      signal
+    ),
 
-  searchEntities: (q: string, limit = 20) => getJson<EntitySearchResult[]>(`/api/entities/search?q=${encodeURIComponent(q)}&limit=${limit}`),
-  entityProfile: (entityId: string) => getJson<EntityProfile>(`/api/entities/${encodeURIComponent(entityId)}`),
+  searchEntities: (q: string, limit = 20, signal?: AbortSignal) =>
+    getJson<EntitySearchResult[]>(`/api/entities/search${buildQuery({ q, limit })}`, signal),
+  entityProfile: (entityId: string, signal?: AbortSignal) =>
+    getJson<EntityProfile>(`/api/entities/${encodeURIComponent(entityId)}`, signal),
 
-  listSignals: (params: Record<string, string | number | boolean | undefined>) => {
-    const query = new URLSearchParams();
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
-    });
-    return getJson<SignalListResponse>(`/api/signals?${query.toString()}`);
-  },
+  listSignals: (params: Record<string, QueryValue>, signal?: AbortSignal) =>
+    getJson<SignalListResponse>(`/api/signals${buildQuery(params)}`, signal),
 
-  pipelineRuns: (limit = 100) => getJson<PipelineRun[]>(`/api/operations/runs?limit=${limit}`),
-  operationsSummary: () => getJson<OperationsSummary>("/api/operations/summary"),
-  qualityHistory: (limit = 50) => getJson<QualityHistory>(`/api/operations/quality?limit=${limit}`),
+  pipelineRuns: (limit = 100, signal?: AbortSignal) =>
+    getJson<PipelineRun[]>(`/api/operations/runs${buildQuery({ limit })}`, signal),
+  operationsSummary: (signal?: AbortSignal) => getJson<OperationsSummary>("/api/operations/summary", signal),
+  qualityHistory: (limit = 50, signal?: AbortSignal) =>
+    getJson<QualityHistory>(`/api/operations/quality${buildQuery({ limit })}`, signal),
 };
