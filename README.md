@@ -2,22 +2,21 @@
 
 > From scattered signals to ecosystem intelligence.
 
-A multi-source intelligence platform that collects fragmented AI-ecosystem
-information (news, model releases, repos, discussions, research papers,
-social posts), normalizes it into one canonical data model, resolves
-entities across sources, classifies it against a controlled topic
-taxonomy, derives entity relationships, and surfaces attention/momentum
-analytics — orchestrated end-to-end by Apache Airflow. Every number in
-the product comes from a real pipeline run against live public APIs;
-nothing in `data/` or the frontend is a hardcoded sample, and metrics
-that don't have enough history to support a claim report
-`insufficient_history` honestly instead of a fabricated delta (see
-`docs/data_model.md`).
+SignalScope watches the public AI ecosystem — news, model releases, code
+repos, developer discussion, research papers, and social posts — and
+turns that noise into one connected picture: what's being talked about,
+which organizations and products are mentioned together, and whether
+attention to a given entity is rising or falling. Every number in the
+product comes from a real pipeline run against live public APIs; nothing
+in `data/` or the frontend is a hardcoded sample, and a metric without
+enough history to support a claim reports `insufficient_history` honestly
+instead of a fabricated delta (see [docs/data_model.md](docs/data_model.md)).
 
 See [docs/product_spec.md](docs/product_spec.md), [docs/architecture.md](docs/architecture.md),
 [docs/data_model.md](docs/data_model.md), [docs/source_contracts.md](docs/source_contracts.md),
-and [docs/implementation_plan.md](docs/implementation_plan.md) for the full design writeup,
-including the real, live-verified API quirks each connector had to work around.
+and [docs/implementation_plan.md](docs/implementation_plan.md) for the full design
+writeup, including the real, live-verified API quirks each connector had
+to work around, and exactly what was descoped and why.
 
 ## Screenshots
 
@@ -30,44 +29,145 @@ pipeline run (461 signals across 7 sources) — not mockups.
 | ![Entity Explorer](docs/screenshots/03_entity_explorer.jpg) Entity Explorer | ![Signal Explorer](docs/screenshots/04_signal_explorer.jpg) Signal Explorer |
 | ![Data Operations](docs/screenshots/05_data_operations.jpg) Data Operations — note the real GDELT 429 failure, isolated from the other 6 sources | |
 
+## Architecture
+
+```
+┌──────────────────────────── 7 source connectors ────────────────────────────┐
+│  GDELT · Hugging Face · GitHub · Hacker News · OpenAlex · arXiv · Bluesky   │
+└───────────────────────────────────┬──────────────────────────────────────────┘
+                                     │  raw JSON, one record per API hit
+                                     ▼
+                      BRONZE   data/bronze/{source}/{date}/*.json
+                      immutable, never overwritten, replayable
+                                     │
+                       normalize → canonical Signal rows
+                       content-hash dedup → stable signal_id (uuid5)
+                                     ▼
+                      SILVER   data/silver/*.parquet
+                      signals · signal_entities · signal_topics ·
+                      signal_relationships · entities · metrics_snapshots
+                                     │
+          entity resolution (exact → alias → fuzzy, confidence-scored)
+          topic classification (14-topic controlled taxonomy)
+          relationship derivation (seeded facts + co-occurrence)
+                                     ▼
+                      GOLD     data/gold/*.parquet
+                      pre-aggregated analytical tables — the only thing
+                      the API serves to the frontend for charts
+                                     │
+                                     ▼
+                      FastAPI (api/main.py) — DuckDB reads Parquet directly
+                                     │  JSON over HTTP
+                                     ▼
+                      React + TypeScript frontend, 5 pages,
+                      one shared global filter (source/type/topic/date)
+```
+
+Apache Airflow (`orchestration/dags/`, 11 DAGs) drives every arrow from
+Bronze onward, with Dataset-based scheduling so downstream DAGs trigger
+on real upstream completion rather than a fixed clock — see "Running
+Airflow" below. A full design rationale (why Bronze/Silver/Gold instead
+of one pipeline, why DuckDB, why Airflow over cron) is in
+[docs/architecture.md](docs/architecture.md).
+
+**Tech stack**: Python (ingestion + transforms) · Apache Airflow
+(orchestration) · Parquet + JSON (Bronze/Silver/Gold) · DuckDB
+(analytical serving, embedded — no server process) · RapidFuzz (fuzzy
+entity matching) · FastAPI (API layer) · React + TypeScript + React
+Router + Plotly (frontend) · pytest · Docker Compose. Deliberately
+excluded: Spark, Kafka, Kubernetes, a graph database, microservices —
+this is a single-machine-scale pipeline by design, not a distributed
+systems demo.
+
+## Data sources
+
+Each connector implements one shared `Connector` interface
+(`ingestion/common/base.py`) and is isolated from the others — one
+source rate-limiting or failing never blocks the rest, which the
+Data Operations page proves with a real, non-staged GDELT 429 captured
+mid-build (see screenshot above).
+
+| Source | Signal type | Endpoint | Auth | Notes |
+|---|---|---|---|---|
+| **GDELT** | news | DOC 2.0 API (`api.gdeltproject.org`) | none | Throttled client-side to 1 req/5s — the API returns a plain-text notice, not JSON, if hit faster |
+| **Hugging Face** | model | Hub API (`/api/models`) | optional `HF_TOKEN` | Incremental via `lastModified` cursor, sorted descending |
+| **GitHub** | repo | REST search API | optional `GITHUB_TOKEN` | Unauthenticated calls are capped at 60 req/hr (vs. 5,000/hr with a token) — runs degraded without one rather than blocking the other connectors |
+| **Hacker News** | discussion | Firebase API (`hacker-news.firebaseio.com`) | none | No search endpoint exists, so it pulls recent story IDs and filters client-side by an AI-keyword pattern; checkpointed on the max HN item ID seen |
+| **OpenAlex** | paper | `/works` | none (optional key raises the shared budget) | Bounded to `to_publication_date:<today>` — OpenAlex's cover date can otherwise land months in the future for forthcoming issues, which was a real bug this build found and fixed (see commit history) |
+| **arXiv** | paper | Atom/XML API (`export.arxiv.org`) | none | Must use `https://export.arxiv.org`, not the plain `http://` form, which returned an empty body during live testing |
+| **Bluesky** | social_post | AT Protocol public API | optional app password | `searchPosts` returns 403 unauthenticated from this network; rather than guess around it, this connector pulls `getAuthorFeed` for a curated list of real, verified-reachable AI-ecosystem accounts |
+
+Every one of these quirks was found by actually calling the live API during
+development, not inferred from docs — the full list, with the exact
+failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
+
 ## What's here
 
-- **7 source connectors**, each isolated so one failing never blocks the rest:
-  GDELT (news), Hugging Face (models), GitHub (repos), Hacker News
-  (discussions), OpenAlex + arXiv (research), Bluesky (social, via
-  `getAuthorFeed` for a curated account list — `searchPosts` returns 403
-  unauthenticated, documented in `source_contracts.md` rather than
-  silently worked around).
 - **Bronze → Silver → Gold** pipeline: raw JSON → canonical, deduplicated
-  `Signal` rows with stable, content-addressed IDs → entity-resolved,
-  topic-classified, relationship-derived analytics tables.
+  `Signal` rows with stable, content-addressed IDs (`uuid5` over
+  `source_id` + `source_item_id`, so re-running normalization never
+  reshuffles identity) → entity-resolved, topic-classified,
+  relationship-derived analytics tables.
 - **Entity resolution**: exact/alias match → RapidFuzz fuzzy match →
   confidence-scored candidate queue. Low-confidence "candidate" matches
   are kept (never deleted) but excluded from Gold aggregation and from
   relationship evidence, so a fuzzy false positive can't quietly inflate
-  an entity's attention count.
-- **14-topic controlled taxonomy**, keyword-classified, multi-label.
+  an entity's attention count. Measured 1.000 precision / 1.000 recall
+  against a 25-case hand-labeled eval set (`tests/test_entity_resolution_eval.py`).
+- **14-topic controlled taxonomy** (LLMs, AI Agents, Multimodal AI,
+  Generative AI, AI Infrastructure, Model Training, Inference, AI Coding
+  Tools, Robotics, Computer Vision, AI Safety, AI Regulation, Open Source
+  AI, AI Research), keyword-classified, multi-label — a signal can match
+  zero, one, or several topics.
 - **Entity relationships**: seeded known facts (OpenAI → GPT-4, Anthropic
   → Claude, …) plus co-occurrence relationships derived per-source
   (`model_has_repo`, `model_has_paper`, `org_announces`, `related_signal`).
-- **Apache Airflow**, 11 DAGs (`news_ingestion` … `data_quality_checks`),
+- **Apache Airflow**, 11 DAGs (`news_ingestion`, `model_ingestion`,
+  `github_ingestion`, `hackernews_ingestion`, `research_ingestion`,
+  `social_ingestion`, `silver_normalization`, `entity_resolution`,
+  `topic_classification`, `gold_analytics`, `data_quality_checks`),
   wired with Dataset-based scheduling so downstream DAGs trigger on real
   upstream completion rather than a fixed clock. Runs locally against
   SQLite + `SequentialExecutor` — see "Running Airflow" below.
-- **FastAPI + DuckDB** serving Gold/Silver Parquet as JSON, one DuckDB
-  connection per process with a `cursor()` per request (a shared
-  connection per-request caused real write-write conflicts under
-  concurrent load — see `docs/source_contracts.md`).
+- **FastAPI + DuckDB** serving Gold/Silver Parquet as JSON (18 endpoints
+  across filters, overview, trends, entities, signals, and operations —
+  see `api/main.py`), one DuckDB connection per process with a fresh
+  `cursor()` per query (a shared cursor across sequential queries caused
+  a real column-mislabeling bug this build found and fixed — see
+  `tests/test_api_duckdb_cursor.py`).
 - **React + TypeScript** frontend, five pages sharing one global filter
   bar: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal
   Explorer, Data Operations.
-- **53 pytest tests**: connector/parsing/schema, dedup, entity resolution,
-  topic classification, relationships, metrics, Airflow DAG integrity,
-  and integration/idempotency tests run against real ingested data (not
-  fixtures) — including regression tests for two real bugs this build
-  found and fixed (a DuckDB cursor-description staleness bug in the API,
-  and a signal-identity bug where re-normalizing Bronze reassigned random
-  IDs to already-seen signals).
+- **55 pytest tests**: connector/parsing/schema, dedup, entity
+  resolution, topic classification, relationships, metrics, Airflow DAG
+  integrity, and integration/idempotency tests run against real ingested
+  data (not fixtures) — including regression tests for real bugs this
+  build found and fixed by actually exercising the system: a DuckDB
+  cursor-description staleness bug in the API, a signal-identity bug
+  where re-normalizing Bronze reassigned random IDs to already-seen
+  signals, and an OpenAlex future-dated-paper bug that silently zeroed
+  out every entity's momentum calculation.
+
+## Project structure
+
+```
+ingestion/connectors/    one file per source (gdelt.py, github.py, …)
+ingestion/common/        shared Connector interface, HTTP backoff, checkpoints
+processing/silver/       normalize.py (raw → canonical Signal), pipeline.py
+processing/deduplication/ content-hash + duplicate-group assignment
+processing/entity_resolution/ seed_entities.json, resolve.py, relationships.py
+processing/classification/ topics.py — the 14-topic keyword classifier
+processing/gold/         build_gold.py — Silver → aggregated Gold tables
+processing/quality/      checks.py — real measured data-quality metrics
+orchestration/dags/      the 11 Airflow DAGs
+database/schemas/        DuckDB views over Gold/Silver Parquet
+api/main.py               FastAPI app, all 18 endpoints
+frontend/src/pages/       the 5 pages
+frontend/src/context/     FilterContext — the shared global filter state
+tests/                    55 tests, several run against real on-disk data
+docs/                     product spec, architecture, data model, source
+                          contracts, implementation plan/status
+```
 
 ## Running it locally
 
@@ -133,7 +233,8 @@ dependency footprint into this compose file would force a multi-GB image
 rebuild just to demonstrate scheduling that already works. The `postgres`
 service is defined for `database/schemas/postgres_schema.sql` but isn't
 required for the pipeline or frontend to run, since both use local
-Parquet/DuckDB.
+Parquet/DuckDB — see the note at the top of `docs/architecture.md` for
+why Postgres ended up unused rather than central as originally planned.
 
 ## Tests
 
@@ -145,4 +246,9 @@ pytest
 
 Not a tutorial dashboard with sample data, and not a claim that signal
 volume/attention metrics measure adoption, revenue, or quality — see
-`docs/data_model.md` for exact metric definitions and their limits.
+`docs/data_model.md` for exact metric definitions and their limits. Also
+not built: embedding-similarity entity matching, a manual-review UI for
+low-confidence entity matches, Postgres-backed checkpoints/backfill, and
+a formal query-latency benchmark — see `docs/implementation_plan.md`'s
+Status section for the complete, explicit list of what was descoped and
+why, rather than silently left out.
