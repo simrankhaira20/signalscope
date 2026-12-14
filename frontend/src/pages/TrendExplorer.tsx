@@ -20,6 +20,14 @@ function plotlyLayout(title: string) {
 
 const PALETTE = ["#d9a15b", "#6e9bd1", "#7fb892", "#e07856", "#b98ad9", "#d98ab9", "#5bc2d9", "#aab06e"];
 
+// Bronze only has systematic, month-by-month coverage from 2026-01-01
+// onward (scripts/run_backfill.py backfilled arXiv/OpenAlex through all
+// of 2026; see docs/implementation_plan.md Phase 6). A handful of older
+// stray points exist (organic hits from un-ranged fetch_since calls),
+// but they're sparse single-day outliers, not real coverage of 2025 —
+// plotting them stretches the x-axis without showing anything validated.
+const CHART_START_DATE = "2026-01-01";
+
 function groupByTopic(points: TopicTrendPoint[]): Record<string, TopicTrendPoint[]> {
   const grouped: Record<string, TopicTrendPoint[]> = {};
   for (const p of points) {
@@ -41,7 +49,7 @@ export default function TrendExplorer() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.topicTrends(), api.entityMomentum(20), api.crossSourceSignals(20)])
+    Promise.all([api.topicTrends(undefined, CHART_START_DATE), api.entityMomentum(20), api.crossSourceSignals(20)])
       .then(([t, m, c]) => {
         setTopicTrends(t);
         setMomentum(m);
@@ -76,7 +84,10 @@ export default function TrendExplorer() {
 
       <div className="panel" style={{ marginBottom: 24 }}>
         <h2>Topic Volume Over Time</h2>
-        <div className="panel-subtitle">Daily signal count per controlled-taxonomy topic (docs/data_model.md)</div>
+        <div className="panel-subtitle">
+          Daily signal count per controlled-taxonomy topic (docs/data_model.md), from{" "}
+          {CHART_START_DATE} — the start of real month-by-month historical coverage
+        </div>
         {traces.length === 0 ? (
           <div className="empty-state">No topic-classified signals yet.</div>
         ) : (

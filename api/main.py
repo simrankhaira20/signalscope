@@ -162,17 +162,21 @@ def trending_topics(limit: int = 8):
 
 
 @app.get("/api/trends/topics")
-def topic_trends(topic: str | None = None):
+def topic_trends(topic: str | None = None, date_from: str | None = None):
     cur = get_cursor()
+    conditions = []
+    params: list[str] = []
     if topic:
-        rows = cur.execute(
-            "SELECT published_date, topic, signal_count FROM gold_topic_trends WHERE topic = ? ORDER BY published_date",
-            [topic],
-        ).fetchall()
-    else:
-        rows = cur.execute(
-            "SELECT published_date, topic, signal_count FROM gold_topic_trends ORDER BY published_date"
-        ).fetchall()
+        conditions.append("topic = ?")
+        params.append(topic)
+    if date_from:
+        conditions.append("published_date >= ?")
+        params.append(date_from)
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    rows = cur.execute(
+        f"SELECT published_date, topic, signal_count FROM gold_topic_trends {where} ORDER BY published_date",
+        params,
+    ).fetchall()
     return [{"published_date": str(r[0]), "topic": r[1], "signal_count": r[2]} for r in rows]
 
 

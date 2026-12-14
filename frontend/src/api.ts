@@ -35,7 +35,13 @@ export const api = {
 
   filterOptions: () => getJson<FilterOptions>("/api/filters/options"),
 
-  topicTrends: (topic?: string) => getJson<TopicTrendPoint[]>(`/api/trends/topics${topic ? `?topic=${encodeURIComponent(topic)}` : ""}`),
+  topicTrends: (topic?: string, dateFrom?: string) => {
+    const params = new URLSearchParams();
+    if (topic) params.set("topic", topic);
+    if (dateFrom) params.set("date_from", dateFrom);
+    const qs = params.toString();
+    return getJson<TopicTrendPoint[]>(`/api/trends/topics${qs ? `?${qs}` : ""}`);
+  },
   entityMomentum: (limit = 20) => getJson<EntityMomentum[]>(`/api/trends/momentum?limit=${limit}`),
   crossSourceSignals: (limit = 20) => getJson<CrossSourceSignal[]>(`/api/trends/cross_source?limit=${limit}`),
   compareEntities: (ids: string[]) => getJson<{ published_date: string; entity_id: string; signal_count: number }[]>(`/api/entities/compare?ids=${ids.join(",")}`),
