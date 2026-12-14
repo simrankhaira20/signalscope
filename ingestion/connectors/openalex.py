@@ -75,3 +75,29 @@ class OpenAlexConnector(Connector):
             if pd and (not last_seen or pd > last_seen):
                 last_seen = pd
         return {"last_publication_date_seen": last_seen, "last_run_at": utc_now_iso()}
+
+    def fetch_range(self, start_date: str, end_date: str, per_page: int = 15) -> list[RawRecord]:
+        """Backfill: real historical papers with a publication_date in
+        [start_date, end_date] (YYYY-MM-DD, inclusive). Independent of
+        fetch_since's checkpoint — see ArxivConnector.fetch_range."""
+        params = {
+            "search": self.search,
+            "sort": "publication_date:desc",
+            "per-page": per_page,
+            "select": SELECT_FIELDS,
+            "filter": f"from_publication_date:{start_date},to_publication_date:{end_date}",
+        }
+        if self.api_key:
+            params["api_key"] = self.api_key
+        resp = http_get_with_backoff(OPENALEX_ENDPOINT, params=params)
+        works = resp.json().get("results", [])
+        return [
+            RawRecord(
+                source_id=self.source_id,
+                source_item_id=work["id"],
+                fetched_at=utc_now_iso(),
+                payload=work,
+            )
+            for work in works
+            if work.get("id")
+        ]

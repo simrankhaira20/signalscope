@@ -108,6 +108,10 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
   `source_id` + `source_item_id`, so re-running normalization never
   reshuffles identity) → entity-resolved, topic-classified,
   relationship-derived analytics tables.
+- **Real historical backfill** (`scripts/run_backfill.py`) for the three
+  sources whose APIs support date-ranged historical queries (arXiv,
+  OpenAlex, GDELT) — see "Backfilling historical data" below. The other
+  four sources have no historical query capability to backfill from.
 - **Entity resolution**: exact/alias match → RapidFuzz fuzzy match →
   confidence-scored candidate queue. Low-confidence "candidate" matches
   are kept (never deleted) but excluded from Gold aggregation and from
@@ -138,7 +142,7 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
 - **React + TypeScript** frontend, five pages sharing one global filter
   bar: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal
   Explorer, Data Operations.
-- **55 pytest tests**: connector/parsing/schema, dedup, entity
+- **58 pytest tests**: connector/parsing/schema, dedup, entity
   resolution, topic classification, relationships, metrics, Airflow DAG
   integrity, and integration/idempotency tests run against real ingested
   data (not fixtures) — including regression tests for real bugs this
@@ -200,6 +204,30 @@ cp .env.example .env   # GITHUB_TOKEN raises GitHub's 60/hr unauthenticated cap 
    cd frontend && npm install && npm run dev
    ```
 
+## Backfilling historical data
+
+`scripts/run_ingestion.py` is purely incremental — every connector's
+`fetch_since()` returns whatever's most recent, so without this, the
+dataset's whole historical depth is just whatever a handful of
+point-in-time runs happened to catch. Three of the seven sources'
+APIs genuinely support date-ranged historical queries (arXiv, OpenAlex,
+GDELT); the other four structurally don't (GitHub/Hugging Face only
+expose "sorted by newest," Hacker News has no search endpoint at all).
+
+```bash
+python scripts/run_backfill.py
+```
+
+Fetches real month-by-month windows (12 months back by default) for
+those three sources, independent of and without disturbing each
+connector's live `fetch_since` checkpoint. Safe to re-run — a per-source
+checkpoint in `ingestion/checkpoints/{source}_backfill.json` tracks which
+months are already done, so a second run only fetches whatever's still
+missing. Re-run `python -m processing.gold.build_gold` afterward to fold
+the new Bronze data into Silver/Gold. See `docs/implementation_plan.md`
+Phase 6 for what this actually found when run for real (arXiv/OpenAlex
+succeeded in full; GDELT hit a persistent rate limit).
+
 ## Running Airflow
 
 The 11 DAGs run locally against SQLite + `SequentialExecutor` — no
@@ -248,7 +276,11 @@ Not a tutorial dashboard with sample data, and not a claim that signal
 volume/attention metrics measure adoption, revenue, or quality — see
 `docs/data_model.md` for exact metric definitions and their limits. Also
 not built: embedding-similarity entity matching, a manual-review UI for
-low-confidence entity matches, Postgres-backed checkpoints/backfill, and
-a formal query-latency benchmark — see `docs/implementation_plan.md`'s
-Status section for the complete, explicit list of what was descoped and
-why, rather than silently left out.
+low-confidence entity matches, Postgres-backed checkpoints, and a formal
+query-latency benchmark — see `docs/implementation_plan.md`'s Status
+section for the complete, explicit list of what was descoped and why,
+rather than silently left out. Historical backfill *was* added
+(`scripts/run_backfill.py`, Phase 6) for the three sources whose APIs
+support it — see "Backfilling historical data" below — but GDELT's own
+backfill run hasn't completed yet (persistent rate limiting, documented
+in `docs/source_contracts.md`).

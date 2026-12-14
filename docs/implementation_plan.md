@@ -21,10 +21,35 @@ section below says so inline:
 - A manual-review UI for "candidate" (pending) entity matches — the data
   exists (`match_method == "candidate"`) but there's no dedicated review
   screen, only API/data access to it.
-- Postgres-backed checkpoints and formal backfill tooling — checkpoints
-  remain the Phase 1 file-based JSON approach; Airflow's own backfill
-  mechanics apply but weren't separately exercised.
+- Postgres-backed checkpoints — checkpoints remain the Phase 1 file-based
+  JSON approach (see Phase 6 for the one thing that *was* added here:
+  real historical backfill, which turned out not to need Postgres).
 - A formal query-latency/throughput benchmark report.
+
+## Phase 6 — added post-launch: real historical backfill
+Investigating a real user-visible anomaly (the Trend Explorer's chart
+skewed almost entirely into the last few days) found the actual cause:
+`fetch_since()` on every connector only ever returns "whatever's live
+right now," and Bronze only ever had two real ingestion runs on two
+real calendar days — there was never continuous or historical ingestion,
+so the dataset had almost no real temporal depth to show. Three of the
+seven sources' APIs genuinely support date-ranged historical queries
+(arXiv, OpenAlex, GDELT); the other four structurally don't (GitHub/HF
+only expose "sorted by newest," Hacker News has no search endpoint at
+all) and so have nothing to backfill. Added `fetch_range(start, end)` to
+those three connectors and `scripts/run_backfill.py`, which fetches real
+month-by-month windows, independent of and non-interfering with the live
+`fetch_since` checkpoint, checkpointed per-source so it's safe to re-run.
+Run for real against the live APIs: **arXiv and OpenAlex backfill
+succeeded in full** (12 months each, 180 real historical records each).
+**GDELT's did not** — every one of 10 consecutive historical windows
+returned a persistent HTTP 429 that outlasted the existing 4-retry
+backoff, evidently a cumulative-volume throttle beyond the documented
+per-request 5s spacing (this session had already made a lot of GDELT
+requests that day). Documented as a real, verified API quirk in
+`source_contracts.md` rather than silently retried into a working state
+— `scripts/run_backfill.py` is safe to re-run later to pick up GDELT's
+remaining 12 months once that throttle clears.
 
 ## Phase 0 — done
 Repo scaffolded at `~/signalscope` as its own git repo. Six API contracts verified live (not from docs alone) — see `source_contracts.md`. Two real blockers surfaced: GitHub's 60 req/hr unauthenticated ceiling (needs `GITHUB_TOKEN`), Bluesky's `searchPosts` returning 403 from this network while `getProfile`/`getAuthorFeed` work (Bluesky deferred to Phase 2 per the original plan anyway, so not blocking).

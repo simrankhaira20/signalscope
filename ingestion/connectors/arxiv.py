@@ -90,3 +90,36 @@ class ArxivConnector(Connector):
             if pub and (not last_seen or pub > last_seen):
                 last_seen = pub
         return {"last_published_seen": last_seen, "last_run_at": utc_now_iso()}
+
+    def fetch_range(self, start_date: str, end_date: str, max_results: int = 15) -> list[RawRecord]:
+        """Backfill: real historical papers submitted within
+        [start_date, end_date] (YYYY-MM-DD, inclusive), via arXiv's
+        submittedDate range query syntax. Independent of fetch_since's
+        checkpoint — scripts/run_backfill.py tracks which windows have
+        already been fetched itself, so this can be called directly for
+        any window without disturbing incremental ingestion's cursor."""
+        start_ts = start_date.replace("-", "") + "000000"
+        end_ts = end_date.replace("-", "") + "235959"
+        ranged_query = f"({self.search_query}) AND submittedDate:[{start_ts} TO {end_ts}]"
+        resp = http_get_with_backoff(
+            ARXIV_ENDPOINT,
+            params={
+                "search_query": ranged_query,
+                "sortBy": "submittedDate",
+                "sortOrder": "descending",
+                "max_results": max_results,
+            },
+            headers={"User-Agent": "SignalScopeBot/0.1 (research project)"},
+        )
+        root = ElementTree.fromstring(resp.text)
+        entries = [_parse_entry(e) for e in root.findall("atom:entry", ATOM_NS)]
+        return [
+            RawRecord(
+                source_id=self.source_id,
+                source_item_id=entry["id"],
+                fetched_at=utc_now_iso(),
+                payload=entry,
+            )
+            for entry in entries
+            if entry.get("id")
+        ]

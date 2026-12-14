@@ -39,17 +39,26 @@ class GdeltConnector(Connector):
         self.queries = queries or DEFAULT_QUERIES
         self.max_records_per_query = max_records_per_query
 
-    def _fetch_query(self, query: str) -> list[dict[str, Any]]:
-        resp = http_get_with_backoff(
-            GDELT_ENDPOINT,
-            params={
-                "query": query,
-                "mode": "artlist",
-                "maxrecords": self.max_records_per_query,
-                "format": "json",
-                "sort": "datedesc",
-            },
-        )
+    def _fetch_query(
+        self,
+        query: str,
+        *,
+        max_records: int | None = None,
+        startdatetime: str | None = None,
+        enddatetime: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params = {
+            "query": query,
+            "mode": "artlist",
+            "maxrecords": max_records or self.max_records_per_query,
+            "format": "json",
+            "sort": "datedesc",
+        }
+        if startdatetime:
+            params["startdatetime"] = startdatetime
+        if enddatetime:
+            params["enddatetime"] = enddatetime
+        resp = http_get_with_backoff(GDELT_ENDPOINT, params=params)
         try:
             data = resp.json()
         except ValueError:
@@ -90,3 +99,32 @@ class GdeltConnector(Connector):
         # Cap the dedup set so the checkpoint file doesn't grow unbounded.
         trimmed = list(seen_urls)[-2000:]
         return {"seen_urls": trimmed, "last_run_at": utc_now_iso()}
+
+    def fetch_range(self, start_date: str, end_date: str, max_records_per_query: int = 15) -> list[RawRecord]:
+        """Backfill: real historical articles within [start_date, end_date]
+        (YYYY-MM-DD, inclusive) per query, via GDELT's startdatetime/
+        enddatetime params. Reuses the same client-side throttle as
+        fetch_since. Independent of fetch_since's checkpoint — see
+        ArxivConnector.fetch_range."""
+        start_ts = start_date.replace("-", "") + "000000"
+        end_ts = end_date.replace("-", "") + "235959"
+        records: list[RawRecord] = []
+        for i, query in enumerate(self.queries):
+            if i > 0:
+                time.sleep(MIN_SECONDS_BETWEEN_REQUESTS)
+            articles = self._fetch_query(
+                query, max_records=max_records_per_query, startdatetime=start_ts, enddatetime=end_ts
+            )
+            for article in articles:
+                url = article.get("url")
+                if not url:
+                    continue
+                records.append(
+                    RawRecord(
+                        source_id=self.source_id,
+                        source_item_id=url,
+                        fetched_at=utc_now_iso(),
+                        payload={**article, "query": query},
+                    )
+                )
+        return records
