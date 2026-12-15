@@ -12,6 +12,10 @@ in `data/` or the frontend is a hardcoded sample, and a metric without
 enough history to support a claim reports `insufficient_history` honestly
 instead of a fabricated delta (see [docs/data_model.md](docs/data_model.md)).
 
+**[Read the full case study →](docs/case_study.md)** for the project
+narrative — the problem, the design decisions, real bugs caught by
+testing against real data, and honest results.
+
 See [docs/product_spec.md](docs/product_spec.md), [docs/architecture.md](docs/architecture.md),
 [docs/data_model.md](docs/data_model.md), [docs/source_contracts.md](docs/source_contracts.md),
 and [docs/implementation_plan.md](docs/implementation_plan.md) for the full design
@@ -20,14 +24,15 @@ to work around, and exactly what was descoped and why.
 
 ## Screenshots
 
-All five below are live screenshots of the running app against a real
-pipeline run (461 signals across 7 sources) — not mockups.
+All below are live screenshots of the running app against a real
+pipeline run (841 canonical signals across 7 sources) — not mockups.
 
 | | |
 |---|---|
 | ![Ecosystem Overview](docs/screenshots/01_ecosystem_overview.jpg) Ecosystem Overview | ![Trend Explorer](docs/screenshots/02_trend_explorer.jpg) Trend Explorer |
 | ![Entity Explorer](docs/screenshots/03_entity_explorer.jpg) Entity Explorer | ![Signal Explorer](docs/screenshots/04_signal_explorer.jpg) Signal Explorer |
-| ![Data Operations](docs/screenshots/05_data_operations.jpg) Data Operations — note the real GDELT 429 failure, isolated from the other 6 sources | |
+| ![Data Operations](docs/screenshots/05_data_operations.jpg) Data Operations — note the real GDELT 429 failure, isolated from the other 6 sources | ![Growth categories](docs/screenshots/08_growth_categories.jpg) "AI Agents" is a real 52-vs-1-signal, +5100% swing — correctly labeled `low_baseline`, not presented as a trend |
+| ![Relationship Network](docs/screenshots/06_relationship_network.jpg) Entity Landscape — Relationship Network (solid = documented fact, dashed = inferred co-occurrence) | ![Source Coverage](docs/screenshots/07_source_coverage.jpg) Entity Landscape — Source Coverage (bipartite source↔entity graph, edge = confirmed mention) |
 
 ## Architecture
 
@@ -127,6 +132,31 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
   → Claude, …) plus co-occurrence relationships derived per-source
   (`model_has_repo`, `model_has_paper` only when the org/model pair is an
   independently confirmed producer relationship, else `related_signal`).
+- **Baseline-aware growth categories** (`processing/analytics/growth.py`):
+  a mathematically correct momentum percentage is still misleading when
+  the prior count is tiny — a swing from 1 to 52 signals is "+5100%" and
+  weaker evidence of a real trend than 40→50 ("+25%"). Every momentum row
+  is classified into `insufficient_history`, `early_signal`,
+  `low_baseline`, `stable`, `rising`, `sustained_growth`, or `declining`,
+  with `MIN_RELIABLE_BASELINE=10` set above every baseline actually
+  observed in this corpus — so it only relaxes as real volume grows, never
+  to flatter today's numbers. The UI always shows the category and raw
+  counts next to any percentage, never the percentage alone (see the
+  "AI Agents" screenshot above). Spike diagnostics
+  (`/api/analytics/growth_diagnostics`) go one level deeper — source
+  concentration, single-day concentration, a backfill-timing signature,
+  and real sample signals — deliberately not a statistical anomaly score,
+  since this corpus's history is too short for one to mean anything.
+- **Entity/topic landscape** (`frontend/src/components/EntityLandscape.tsx`,
+  `frontend/src/lib/forceLayout.ts`): an interactive visualization
+  replacing a plain entity list, with three modes — Landscape (volume by
+  node size/color), Relationship Network (documented facts vs. inferred
+  co-occurrence, see screenshot above), and Source Coverage (a bipartite
+  source↔entity graph from confirmed mentions, also above). Layout is a
+  small dependency-free force simulation (~45 nodes, ~130 edges at this
+  scale doesn't justify a graph-viz library), with a dedicated
+  collision-resolution pass guaranteeing no node overlap. A table view is
+  always available as a non-visual alternative.
 - **Apache Airflow**, 11 DAGs (`news_ingestion`, `model_ingestion`,
   `github_ingestion`, `hackernews_ingestion`, `research_ingestion`,
   `social_ingestion`, `silver_normalization`, `entity_resolution`,
@@ -134,27 +164,39 @@ failing requests, is in [docs/source_contracts.md](docs/source_contracts.md).
   wired with Dataset-based scheduling so downstream DAGs trigger on real
   upstream completion rather than a fixed clock. Runs locally against
   SQLite + `SequentialExecutor` — see "Running Airflow" below.
-- **FastAPI + DuckDB** serving Gold/Silver Parquet as JSON (18 endpoints
-  across filters, overview, trends, entities, signals, and operations —
-  see `api/main.py`), one DuckDB connection per process with a fresh
-  `cursor()` per query (a shared cursor across sequential queries caused
-  a real column-mislabeling bug this build found and fixed — see
+- **FastAPI + DuckDB** serving Gold/Silver Parquet as JSON (24+ endpoints
+  across filters, overview, trends, entities, signals, operations, and
+  landscape — see `api/main.py`), one DuckDB connection per process with a
+  fresh `cursor()` per query (a shared cursor across sequential queries
+  caused a real column-mislabeling bug this build found and fixed — see
   `tests/test_api_duckdb_cursor.py`).
+- **Trend Explorer trust fixes**: a 7-day rolling-average overlay computed
+  only over days with real corpus coverage (never zero-filled into the
+  average), and a true-zero-vs-missing-data distinction — a topic's real
+  zero-mention day plots as `0`, but a day the corpus itself has no
+  coverage for plots as an explicit gap, instead of Plotly silently
+  drawing a straight line connecting two distant sparse points as if nothing
+  happened in between (`/api/trends/daily_coverage`,
+  `densifyAgainstCoverage()` in `TrendExplorer.tsx`).
 - **React + TypeScript** frontend, five pages sharing one global filter
   bar: Ecosystem Overview, Trend Explorer, Entity Explorer, Signal
   Explorer, Data Operations.
-- **102 pytest tests**: connector/parsing/schema, dedup, entity
-  resolution, topic classification, relationships, metrics, Airflow DAG
-  integrity, API validation/health, and integration/idempotency tests run
-  against real ingested data (not fixtures) — including regression tests
-  for real bugs found and fixed by actually exercising the system: a
-  DuckDB cursor-description staleness bug in the API, a signal-identity
-  bug where re-normalizing Bronze reassigned random IDs to already-seen
-  signals, an OpenAlex future-dated-paper bug that silently zeroed out
-  every entity's momentum calculation, a `pd.to_datetime` format-inference
-  bug that silently dropped ~50% of real rows from every Gold table, and
-  a secrets-redaction bug where a failed OpenAlex request could leak its
-  API key into the Data Operations page.
+- **132 pytest tests** (1 skipped): connector/parsing/schema, dedup,
+  entity resolution, topic classification, relationships, metrics, growth
+  classification, growth diagnostics, landscape/source-coverage API, Gold
+  duplicate-exclusion, Airflow DAG integrity, API validation/health, and
+  integration/idempotency tests run against real ingested data (not
+  fixtures) — including regression tests for real bugs found and fixed by
+  actually exercising the system: a DuckDB cursor-description staleness
+  bug in the API, a signal-identity bug where re-normalizing Bronze
+  reassigned random IDs to already-seen signals, an OpenAlex
+  future-dated-paper bug that silently zeroed out every entity's momentum
+  calculation, a `pd.to_datetime` format-inference bug that silently
+  dropped ~50% of real rows from every Gold table, a secrets-redaction bug
+  where a failed OpenAlex request could leak its API key into the Data
+  Operations page, and a duplicate-signal inflation bug where `gold_source_distribution`
+  summed to 847 instead of 841 because Gold aggregation wasn't filtering
+  out non-primary duplicate rows.
 
 ## Project structure
 
@@ -166,13 +208,19 @@ processing/deduplication/ content-hash + duplicate-group assignment
 processing/entity_resolution/ seed_entities.json, resolve.py, relationships.py
 processing/classification/ topics.py — the 14-topic keyword classifier
 processing/gold/         build_gold.py — Silver → aggregated Gold tables
+processing/analytics/    growth.py — baseline-aware growth classification
 processing/quality/      checks.py — real measured data-quality metrics
 orchestration/dags/      the 11 Airflow DAGs
 database/schemas/        DuckDB views over Gold/Silver Parquet
-api/main.py               FastAPI app, all 21 endpoints
+api/main.py               FastAPI app, 24+ endpoints
 frontend/src/pages/       the 5 pages
+frontend/src/components/  EntityLandscape, GrowthBadge, GrowthDiagnostics,
+                          SignalDetailPanel, and other shared components
+frontend/src/lib/         forceLayout.ts (dependency-free force simulation),
+                          colors.ts, format.ts
 frontend/src/context/     FilterContext — the shared global filter state
-tests/                    102 tests, several run against real on-disk data
+tests/                    132 tests (1 skipped), several run against real
+                          on-disk data
 docs/                     product spec, architecture, data model, source
                           contracts, implementation plan/status
 ```
