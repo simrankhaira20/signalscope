@@ -42,7 +42,7 @@ def client(monkeypatch):
     con.execute("CREATE TABLE entities (entity_id VARCHAR, canonical_name VARCHAR, entity_type VARCHAR)")
     con.execute("CREATE TABLE gold_entity_attention (published_date DATE, entity_id VARCHAR, signal_count INTEGER)")
     con.execute("CREATE TABLE gold_entity_momentum (entity_id VARCHAR, current_period_count INTEGER, "
-                "preceding_period_count INTEGER, momentum_pct DOUBLE, momentum_status VARCHAR)")
+                "preceding_period_count INTEGER, momentum_pct DOUBLE, momentum_status VARCHAR, entity_anchor_date DATE)")
     con.execute("CREATE TABLE gold_source_distribution (source_id VARCHAR, signal_count INTEGER, share DOUBLE)")
     con.execute("CREATE TABLE gold_cross_source_signals (entity_id VARCHAR, published_date DATE, "
                 "source_count INTEGER, sources VARCHAR)")

@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useSearchParams } from "react-router-dom";
 import { useFilters } from "../context/FilterContext";
 import "./Layout.css";
 
@@ -10,8 +10,39 @@ const NAV_ITEMS = [
   { to: "/operations", label: "Data Operations" },
 ];
 
+// Source/type/date filters are threaded through every page that queries
+// signals directly (Signal Explorer, the Recent Signals feed), but most
+// of Overview and all of Trend Explorer read pre-aggregated Gold
+// snapshots that are corpus-wide by construction -- re-filtering them
+// per request isn't how this architecture works (see docs/architecture.md
+// on why Gold exists at all). Rather than silently ignore the filter bar
+// on those pages, say so.
+const FILTER_SCOPE_NOTE: Record<string, string> = {
+  "/": "Totals, source distribution, top entities, and trending topics below are corpus-wide — only the Recent Signals feed honors these filters.",
+  "/trends": "Every chart and table on this page is a corpus-wide Gold snapshot and does not respond to these filters.",
+  "/entities": "An entity profile shows that entity's full history regardless of these filters.",
+};
+
 export function Layout() {
   const { filters, setFilter, clearFilters, activeCount } = useFilters();
+  const location = useLocation();
+  const scopeNote = location.pathname.startsWith("/entities")
+    ? FILTER_SCOPE_NOTE["/entities"]
+    : FILTER_SCOPE_NOTE[location.pathname];
+  // searchParams holds page-local filters (topic, entity_id, q on Signal
+  // Explorer) that aren't in the shared FilterContext -- "Clear" should
+  // reset all of them together, not just the global source/type/date
+  // filters, or a user would see "No filters applied" while a topic or
+  // entity filter is still silently narrowing the page underneath it.
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  function clearEverything() {
+    clearFilters();
+    setSearchParams(new URLSearchParams());
+  }
+
+  const pageLocalFilterCount = ["topic", "entity_id", "q"].filter((k) => searchParams.get(k)).length;
+  const totalActiveCount = activeCount + pageLocalFilterCount;
 
   return (
     <div className="layout">
@@ -61,10 +92,12 @@ export function Layout() {
           />
         </div>
         <div className="filter-status">
-          {activeCount > 0 ? (
+          {totalActiveCount > 0 ? (
             <>
-              <span className="active-count">{activeCount} active filter{activeCount > 1 ? "s" : ""}</span>
-              <button className="clear-btn" onClick={clearFilters}>
+              <span className="active-count">
+                {totalActiveCount} active filter{totalActiveCount > 1 ? "s" : ""}
+              </span>
+              <button className="clear-btn" onClick={clearEverything}>
                 Clear
               </button>
             </>
@@ -73,6 +106,7 @@ export function Layout() {
           )}
         </div>
       </div>
+      {scopeNote && totalActiveCount > 0 && <div className="filter-scope-note">{scopeNote}</div>}
 
       <main className="app-content">
         <Outlet />

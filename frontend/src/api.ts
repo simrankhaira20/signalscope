@@ -9,8 +9,10 @@ import type {
   PipelineRun,
   QualityHistory,
   RecentSignal,
+  SignalDetail,
   SignalListResponse,
   SourceDistributionRow,
+  SourceFreshness,
   TopEntity,
   TopicTrendPoint,
   TrendingTopic,
@@ -83,10 +85,14 @@ export const api = {
 
   listSignals: (params: Record<string, QueryValue>, signal?: AbortSignal) =>
     getJson<SignalListResponse>(`/api/signals${buildQuery(params)}`, signal),
+  signalDetail: (signalId: string, signal?: AbortSignal) =>
+    getJson<SignalDetail>(`/api/signals/${encodeURIComponent(signalId)}`, signal),
 
   pipelineRuns: (limit = 100, signal?: AbortSignal) =>
     getJson<PipelineRun[]>(`/api/operations/runs${buildQuery({ limit })}`, signal),
   operationsSummary: (signal?: AbortSignal) => getJson<OperationsSummary>("/api/operations/summary", signal),
   qualityHistory: (limit = 50, signal?: AbortSignal) =>
     getJson<QualityHistory>(`/api/operations/quality${buildQuery({ limit })}`, signal),
+  sourceFreshness: (signal?: AbortSignal) =>
+    getJson<{ sources: SourceFreshness[]; checked_at: string }>("/api/health/freshness", signal),
 };

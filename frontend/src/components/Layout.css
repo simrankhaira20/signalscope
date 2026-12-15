@@ -69,6 +69,17 @@
   margin-bottom: 28px;
 }
 
+.filter-bar:has(+ .filter-scope-note) {
+  margin-bottom: 10px;
+}
+
+.filter-scope-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-bottom: 28px;
+  padding: 0 4px;
+}
+
 .filter-group {
   display: flex;
   gap: 10px;
@@ -129,4 +140,28 @@
 .page-header .page-subtitle {
   color: var(--text-secondary);
   font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .layout {
+    padding: 20px 16px 60px;
+  }
+
+  .main-nav {
+    flex-wrap: wrap;
+  }
+
+  .filter-group {
+    width: 100%;
+  }
+
+  .filter-group select,
+  .filter-group input {
+    flex: 1 1 140px;
+  }
+
+  .filter-status {
+    width: 100%;
+    justify-content: space-between;
+  }
 }

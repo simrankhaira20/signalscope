@@ -143,11 +143,24 @@ def filter_options():
 
 @app.get("/api/overview/totals")
 def overview_totals():
+    # "Signal count" has two legitimate meanings that previously collided
+    # under one name: every ingested record (duplicate-group members
+    # included) vs. the deduplicated/canonical set (is_primary = true,
+    # the same filter Signal Explorer applies by default). Returning both,
+    # explicitly named, lets the frontend show one accurate primary number
+    # instead of two pages silently disagreeing on what "total" means.
     cur = get_cursor()
     row = cur.execute(
-        "SELECT count(*) AS total_signals, count(DISTINCT source_id) AS source_count FROM signals"
+        "SELECT count(*) AS all_signals, "
+        "count(*) FILTER (WHERE is_primary) AS canonical_signals, "
+        "count(DISTINCT source_id) AS source_count FROM signals"
     ).fetchone()
-    return {"total_signals": row[0], "source_count": row[1]}
+    return {
+        "total_signals": row[0],
+        "canonical_signals": row[1],
+        "duplicate_count": row[0] - row[1],
+        "source_count": row[2],
+    }
 
 
 @app.get("/api/overview/source_distribution")
@@ -224,12 +237,15 @@ def entity_momentum(limit: int = Query(default=20, ge=1, le=MAX_LIMIT)):
     cur = get_cursor()
     rows = cur.execute(
         "SELECT m.entity_id, e.canonical_name, e.entity_type, m.current_period_count, "
-        "m.preceding_period_count, m.momentum_pct, m.momentum_status "
+        "m.preceding_period_count, m.momentum_pct, m.momentum_status, m.entity_anchor_date "
         "FROM gold_entity_momentum m JOIN entities e ON e.entity_id = m.entity_id "
         "ORDER BY m.current_period_count DESC LIMIT ?",
         [limit],
     ).fetchall()
-    return rows_to_dicts(cur, rows)
+    rows = rows_to_dicts(cur, rows)
+    for r in rows:
+        r["entity_anchor_date"] = str(r["entity_anchor_date"]) if r["entity_anchor_date"] is not None else None
+    return rows
 
 
 @app.get("/api/trends/cross_source")
@@ -295,7 +311,7 @@ def entity_profile(entity_id: str):
     ).fetchall()
 
     momentum = cur.execute(
-        "SELECT current_period_count, preceding_period_count, momentum_pct, momentum_status "
+        "SELECT current_period_count, preceding_period_count, momentum_pct, momentum_status, entity_anchor_date "
         "FROM gold_entity_momentum WHERE entity_id = ?",
         [entity_id],
     ).fetchone()
@@ -314,16 +330,60 @@ def entity_profile(entity_id: str):
     # subsequent query has run) silently mislabels every column. Found by
     # a real browser click on an entity profile, not by inspection.
     relationships_cur = get_cursor()
-    relationships = relationships_cur.execute(
+    raw_relationships = relationships_cur.execute(
         "SELECT r.from_entity_id, ef.canonical_name AS from_name, r.to_entity_id, et.canonical_name AS to_name, "
         "r.relationship_type, r.evidence_signal_id, r.confidence "
         "FROM signal_relationships r "
         "JOIN entities ef ON ef.entity_id = r.from_entity_id "
         "JOIN entities et ON et.entity_id = r.to_entity_id "
-        "WHERE r.from_entity_id = ? OR r.to_entity_id = ? LIMIT 50",
+        "WHERE r.from_entity_id = ? OR r.to_entity_id = ?",
         [entity_id, entity_id],
     ).fetchall()
-    relationships = rows_to_dicts(relationships_cur, relationships)
+    raw_relationships = rows_to_dicts(relationships_cur, raw_relationships)
+
+    # The raw table has one row per (entity pair, evidence signal) --
+    # the same two entities co-occurring in 10 signals is 10 rows. The
+    # profile page shouldn't show 10 near-identical lines for one real
+    # relationship, so group by (other entity, relationship_type) and
+    # let the count and evidence list speak to how well-supported it is.
+    # "org_produces_model"/"org_produces_product" come from
+    # seed_relationships.json (a curated fact, no evidence_signal_id);
+    # everything else is inferred from actual co-occurring signals --
+    # tagged here so the UI can tell a documented fact apart from an
+    # inferred pattern instead of presenting both the same way.
+    DOCUMENTED_FACT_TYPES = {"org_produces_model", "org_produces_product"}
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in raw_relationships:
+        is_outgoing = r["from_entity_id"] == entity_id
+        other_id = r["to_entity_id"] if is_outgoing else r["from_entity_id"]
+        other_name = r["to_name"] if is_outgoing else r["from_name"]
+        key = (other_id, r["relationship_type"])
+        bucket = grouped.setdefault(
+            key,
+            {
+                "other_entity_id": other_id,
+                "other_name": other_name,
+                "relationship_type": r["relationship_type"],
+                "basis": "documented_fact" if r["relationship_type"] in DOCUMENTED_FACT_TYPES else "inferred_cooccurrence",
+                "evidence_signal_ids": set(),
+                "max_confidence": 0.0,
+            },
+        )
+        if r["evidence_signal_id"]:
+            # A set, not a list: the same evidence signal can appear as
+            # both (A, B) and (B, A) in the raw table depending on entity
+            # iteration order within that signal, which would otherwise
+            # double-count one piece of evidence as two supporting signals.
+            bucket["evidence_signal_ids"].add(r["evidence_signal_id"])
+        bucket["max_confidence"] = max(bucket["max_confidence"], r["confidence"])
+
+    relationships = sorted(
+        (
+            {**b, "evidence_signal_ids": sorted(b["evidence_signal_ids"]), "supporting_signal_count": len(b["evidence_signal_ids"])}
+            for b in grouped.values()
+        ),
+        key=lambda b: (b["basis"] != "documented_fact", -b["supporting_signal_count"]),
+    )[:50]
 
     related_signals_cur = get_cursor()
     related_signals = related_signals_cur.execute(
@@ -347,6 +407,7 @@ def entity_profile(entity_id: str):
                 "preceding_period_count": momentum[1],
                 "momentum_pct": momentum[2],
                 "momentum_status": momentum[3],
+                "entity_anchor_date": str(momentum[4]) if momentum[4] is not None else None,
             }
             if momentum
             else None
@@ -497,8 +558,15 @@ def pipeline_runs(limit: int = Query(default=100, ge=1, le=MAX_LIMIT)):
 
 @app.get("/api/operations/summary")
 def operations_summary():
+    # latest_run_per_source is the latest *attempt* regardless of outcome
+    # -- the Data Operations page previously only had this, so a source
+    # that's been failing for days looked identical to one that just ran
+    # cleanly a minute ago (both just show "latest run"). latest_success_
+    # per_source is the same reduction filtered to status == "success",
+    # so a failing source can still show when it last actually worked.
     runs = _read_jsonl(OPERATIONS_ROOT / "pipeline_runs.jsonl")
     by_source: dict[str, dict] = {}
+    by_source_success: dict[str, dict] = {}
     for run in runs:
         source_id = run.get("source_id")
         if not source_id:
@@ -506,9 +574,14 @@ def operations_summary():
         existing = by_source.get(source_id)
         if existing is None or run.get("logged_at", "") > existing.get("logged_at", ""):
             by_source[source_id] = run
+        if run.get("status") == "success":
+            existing_success = by_source_success.get(source_id)
+            if existing_success is None or run.get("logged_at", "") > existing_success.get("logged_at", ""):
+                by_source_success[source_id] = run
     return {
         "total_runs_logged": len(runs),
         "latest_run_per_source": by_source,
+        "latest_success_per_source": by_source_success,
         "failure_count": sum(1 for r in runs if r.get("status") == "failed"),
         "success_count": sum(1 for r in runs if r.get("status") == "success"),
     }

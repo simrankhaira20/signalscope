@@ -86,10 +86,24 @@ def resolve_signal_entities(
         text = f"{signal.get('title', '')} {signal.get('description', '')}"
         matched_entity_ids: set[str] = set()
 
-        # 1 & 2: exact / alias match (word-boundary substring on normalized text)
+        # 1 & 2: exact / alias match (word-boundary substring on normalized text).
+        # An entity can have several aliases that independently appear in the
+        # same signal (e.g. model-claude's "Claude" and "Claude Sonnet" both
+        # literally present in one title+description) -- that must still
+        # produce exactly one link per (signal, entity), not one per matching
+        # alias string. Verified against the real Silver output: this was
+        # emitting duplicate (signal_id, entity_id) rows for exactly this
+        # reason (model-claude, model-llama, topic-ai-agents all had real
+        # duplicate links from this), which inflated relationship evidence
+        # counts and duplicated rows in the Entity Explorer's related-signals
+        # list. matched_entity_ids is populated as entities are matched, so
+        # checking it here (not just after the loop) skips any later alias
+        # for an entity already linked on this signal.
         normalized_text = text.lower()
         for alias in all_aliases:
             entity_id = alias_index[alias]
+            if entity_id in matched_entity_ids:
+                continue
             if re.search(rf"\b{re.escape(alias)}\b", normalized_text):
                 links.append(
                     {

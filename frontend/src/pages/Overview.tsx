@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api";
+import { ErrorState } from "../components/ErrorState";
 import { useFilters } from "../context/FilterContext";
 import { sourceColor } from "../lib/colors";
 import { formatDate } from "../lib/format";
-import type { OverviewTotals, RecentSignal, SourceDistributionRow, TopEntity, TrendingTopic } from "../types";
+import type {
+  CrossSourceSignal,
+  EntityMomentum,
+  OperationsSummary,
+  OverviewTotals,
+  RecentSignal,
+  SourceDistributionRow,
+  TopEntity,
+  TrendingTopic,
+} from "../types";
 import "./Overview.css";
 
 interface OverviewData {
@@ -12,6 +23,9 @@ interface OverviewData {
   recentSignals: RecentSignal[];
   topEntities: TopEntity[];
   trendingTopics: TrendingTopic[];
+  momentum: EntityMomentum[];
+  opsSummary: OperationsSummary;
+  crossSource: CrossSourceSignal[];
 }
 
 function useOverviewData(filters: {
@@ -23,13 +37,14 @@ function useOverviewData(filters: {
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
 
-    // Totals/source-distribution/top-entities/trending-topics are
+    // Totals/source-distribution/top-entities/trending-topics/momentum are
     // corpus-wide Gold aggregates (recomputed per pipeline run, not per
     // request) — only the Recent Signals feed honors the global filter
     // bar, via the same /api/signals endpoint Signal Explorer uses.
@@ -45,10 +60,22 @@ function useOverviewData(filters: {
       }),
       api.topEntities(10),
       api.trendingTopics(8),
+      api.entityMomentum(50),
+      api.operationsSummary(),
+      api.crossSourceSignals(10),
     ])
-      .then(([totals, sourceDistribution, signalPage, topEntities, trendingTopics]) => {
+      .then(([totals, sourceDistribution, signalPage, topEntities, trendingTopics, momentum, opsSummary, crossSource]) => {
         if (cancelled) return;
-        setData({ totals, sourceDistribution, recentSignals: signalPage.signals as unknown as RecentSignal[], topEntities, trendingTopics });
+        setData({
+          totals,
+          sourceDistribution,
+          recentSignals: signalPage.signals as unknown as RecentSignal[],
+          topEntities,
+          trendingTopics,
+          momentum,
+          opsSummary,
+          crossSource,
+        });
       })
       .catch((err: Error) => {
         if (cancelled) return;
@@ -61,14 +88,83 @@ function useOverviewData(filters: {
     return () => {
       cancelled = true;
     };
-  }, [filters.source, filters.signalType, filters.dateFrom, filters.dateTo]);
+  }, [filters.source, filters.signalType, filters.dateFrom, filters.dateTo, retryKey]);
 
-  return { data, error, loading };
+  return { data, error, loading, retry: () => setRetryKey((k) => k + 1) };
+}
+
+interface Insight {
+  key: string;
+  label: string;
+  headline: string;
+  detail: string;
+  to: string;
+}
+
+// Every insight here is a direct read of an existing Gold table or
+// operational log row -- nothing summarized, scored, or generated. If a
+// category has no real signal to show (e.g. no source is currently
+// failing), it's simply omitted rather than padded out.
+function deriveInsights(data: OverviewData): Insight[] {
+  const insights: Insight[] = [];
+
+  const rising = [...data.momentum]
+    .filter((m) => m.momentum_status === "measured" && m.momentum_pct !== null && m.momentum_pct > 0)
+    .sort((a, b) => (b.momentum_pct ?? 0) - (a.momentum_pct ?? 0))[0];
+  if (rising) {
+    insights.push({
+      key: "rising",
+      label: "Rising attention",
+      headline: `${rising.canonical_name} +${rising.momentum_pct}%`,
+      detail: `${rising.current_period_count} signals in the 7 days ending ${rising.entity_anchor_date ?? "—"}, vs ${rising.preceding_period_count} the 7 days before.`,
+      to: `/entities/${rising.entity_id}`,
+    });
+  }
+
+  const emerging = [...data.momentum]
+    .filter((m) => m.momentum_status === "new_or_insufficient_history" && m.current_period_count > 0)
+    .sort((a, b) => b.current_period_count - a.current_period_count)[0];
+  if (emerging) {
+    insights.push({
+      key: "emerging",
+      label: "New or emerging",
+      headline: `${emerging.canonical_name} — first measurable activity`,
+      detail: `${emerging.current_period_count} signals in the most recent 7-day window, not enough prior history to call it a trend yet.`,
+      to: `/entities/${emerging.entity_id}`,
+    });
+  }
+
+  const crossSourceTop = data.crossSource[0];
+  if (crossSourceTop) {
+    insights.push({
+      key: "cross-source",
+      label: "Cross-source attention",
+      headline: `${crossSourceTop.canonical_name} appeared in ${crossSourceTop.source_count} source families on ${crossSourceTop.published_date}`,
+      detail: `Sources: ${crossSourceTop.sources}. Same-day coverage across independent source families, not a quality signal.`,
+      to: `/entities/${crossSourceTop.entity_id}`,
+    });
+  }
+
+  const failingSources = Object.entries(data.opsSummary.latest_run_per_source).filter(
+    ([, run]) => run.status === "failed"
+  );
+  if (failingSources.length > 0) {
+    const [sourceId, run] = failingSources[0];
+    insights.push({
+      key: "ingestion",
+      label: "Ingestion issue",
+      headline: `${sourceId}'s latest run failed`,
+      detail: `${failingSources.length} of ${Object.keys(data.opsSummary.latest_run_per_source).length} sources' most recent run failed${run.error ? `: ${run.error.slice(0, 120)}` : ""}. Other sources are unaffected — failures are isolated per connector.`,
+      to: "/operations",
+    });
+  }
+
+  return insights;
 }
 
 export default function Overview() {
   const { filters } = useFilters();
-  const { data, error, loading } = useOverviewData(filters);
+  const { data, error, loading, retry } = useOverviewData(filters);
 
   return (
     <div className="overview-page">
@@ -80,46 +176,75 @@ export default function Overview() {
       </div>
 
       {error && (
-        <div className="error-state">
-          Could not load data from the SignalScope API ({error}). Is <code>uvicorn api.main:app</code> running?
-        </div>
+        <ErrorState
+          message={`Could not load data from the SignalScope API (${error}). Is uvicorn api.main:app running?`}
+          onRetry={retry}
+        />
       )}
       {loading && !error && <div className="loading-state">Loading signals from the Gold tables…</div>}
 
       {data && !loading && !error && (
         <>
           <div className="kpi-row">
-            <div className="kpi-card">
+            <Link to="/signals" className="kpi-card kpi-card-clickable">
               <div className="label">Total Signals</div>
-              <div className="value">{data.totals.total_signals.toLocaleString()}</div>
+              <div className="value">{data.totals.canonical_signals.toLocaleString()}</div>
               <div className="definition">
-                Count of canonical Signal rows across all ingested sources — raw attention volume, not
-                deduplicated engagement.
+                Canonical signals (duplicates collapsed to one record each) — raw attention volume, not
+                adoption or quality.
+                {data.totals.duplicate_count > 0 && (
+                  <>
+                    {" "}
+                    {data.totals.total_signals.toLocaleString()} records were ingested in total;{" "}
+                    {data.totals.duplicate_count} were collapsed as duplicates of an existing signal.
+                  </>
+                )}
               </div>
-            </div>
+            </Link>
             <div className="kpi-card">
               <div className="label">Source Families</div>
               <div className="value">{data.totals.source_count}</div>
               <div className="definition">Distinct source families currently contributing signals.</div>
             </div>
-            <div className="kpi-card">
+            <Link to="/entities" className="kpi-card kpi-card-clickable">
               <div className="label">Tracked Entities</div>
               <div className="value">{data.topEntities.length}</div>
               <div className="definition">
                 Organizations, models, and products with at least one confirmed mention this run.
               </div>
-            </div>
+            </Link>
           </div>
+
+          {(() => {
+            const insights = deriveInsights(data);
+            return insights.length > 0 ? (
+              <div className="panel" style={{ marginBottom: 24 }}>
+                <h2>What Changed Recently</h2>
+                <div className="panel-subtitle">
+                  Observations computed directly from Gold tables and pipeline run logs — not a generated summary
+                </div>
+                <div className="insight-grid">
+                  {insights.map((insight) => (
+                    <Link to={insight.to} className="insight-card" key={insight.key}>
+                      <span className="insight-label">{insight.label}</span>
+                      <span className="insight-headline">{insight.headline}</span>
+                      <span className="insight-detail">{insight.detail}</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null;
+          })()}
 
           <div className="panel-grid">
             <div className="panel">
               <h2>Source Distribution</h2>
-              <div className="panel-subtitle">Share of total signal volume by source family</div>
+              <div className="panel-subtitle">Share of total signal volume by source family — click to filter Signal Explorer</div>
               {data.sourceDistribution.length === 0 ? (
                 <div className="empty-state">No signals ingested yet for this source.</div>
               ) : (
                 data.sourceDistribution.map((row) => (
-                  <div className="source-bar-row" key={row.source_id}>
+                  <Link to={`/signals?source=${row.source_id}`} className="source-bar-row source-bar-row-clickable" key={row.source_id}>
                     <div className="source-name">{row.source_id}</div>
                     <div className="source-bar-track">
                       <div
@@ -128,7 +253,7 @@ export default function Overview() {
                       />
                     </div>
                     <div className="count">{row.signal_count}</div>
-                  </div>
+                  </Link>
                 ))
               )}
             </div>
@@ -142,10 +267,10 @@ export default function Overview() {
                 <div className="empty-state">No entities resolved yet from this run's seed set.</div>
               ) : (
                 data.topEntities.map((entity) => (
-                  <div className="entity-row" key={entity.entity_id}>
+                  <Link to={`/entities/${entity.entity_id}`} className="entity-row entity-row-clickable" key={entity.entity_id}>
                     <span className="entity-name">{entity.canonical_name}</span>
                     <span className="entity-count">{entity.total_mentions}</span>
-                  </div>
+                  </Link>
                 ))
               )}
             </div>
@@ -154,15 +279,15 @@ export default function Overview() {
           <div className="panel-grid">
             <div className="panel">
               <h2>Trending Topics</h2>
-              <div className="panel-subtitle">Controlled taxonomy — keyword classification, not adoption signal</div>
+              <div className="panel-subtitle">Controlled taxonomy — keyword classification, not adoption signal. Click a topic to see its signals.</div>
               <div className="topic-chip-row">
                 {data.trendingTopics.length === 0 ? (
                   <div className="empty-state">No topics classified yet.</div>
                 ) : (
                   data.trendingTopics.map((t) => (
-                    <span className="topic-chip" key={t.topic}>
+                    <Link to={`/signals?topic=${encodeURIComponent(t.topic)}`} className="topic-chip topic-chip-clickable" key={t.topic}>
                       {t.topic} <span className="topic-chip-count">{t.signal_count}</span>
-                    </span>
+                    </Link>
                   ))
                 )}
               </div>

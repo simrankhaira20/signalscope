@@ -1,5 +1,7 @@
 export interface OverviewTotals {
   total_signals: number;
+  canonical_signals: number;
+  duplicate_count: number;
   source_count: number;
 }
 
@@ -63,6 +65,7 @@ export interface EntityMomentum {
   preceding_period_count: number;
   momentum_pct: number | null;
   momentum_status: string;
+  entity_anchor_date: string | null;
 }
 
 export interface CrossSourceSignal {
@@ -90,18 +93,21 @@ export interface EntityProfile {
     preceding_period_count: number;
     momentum_pct: number | null;
     momentum_status: string;
+    entity_anchor_date: string | null;
   } | null;
   source_distribution: { source_id: string; signal_count: number }[];
-  relationships: {
-    from_entity_id: string;
-    from_name: string;
-    to_entity_id: string;
-    to_name: string;
-    relationship_type: string;
-    evidence_signal_id: string | null;
-    confidence: number;
-  }[];
+  relationships: EntityRelationship[];
   related_signals: RecentSignal[];
+}
+
+export interface EntityRelationship {
+  other_entity_id: string;
+  other_name: string;
+  relationship_type: string;
+  basis: "documented_fact" | "inferred_cooccurrence";
+  evidence_signal_ids: string[];
+  max_confidence: number;
+  supporting_signal_count: number;
 }
 
 export interface SignalListItem {
@@ -139,8 +145,21 @@ export interface PipelineRun {
 export interface OperationsSummary {
   total_runs_logged: number;
   latest_run_per_source: Record<string, PipelineRun>;
+  latest_success_per_source: Record<string, PipelineRun>;
   failure_count: number;
   success_count: number;
+}
+
+export interface SourceFreshness {
+  source_id: string;
+  latest_published_date: string;
+  days_stale: number;
+}
+
+export interface SignalDetail extends SignalListItem {
+  topics: { topic: string; confidence: number }[];
+  entities: { entity_id: string; canonical_name: string; entity_type: string; confidence: number; match_method: string }[];
+  duplicate_siblings: { signal_id: string; source_id: string; discovered_at: string }[];
 }
 
 export interface QualityReport {

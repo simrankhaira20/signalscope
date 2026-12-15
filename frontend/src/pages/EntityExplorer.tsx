@@ -1,10 +1,78 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import Plot from "react-plotly.js";
 import { api } from "../api";
+import { ErrorState } from "../components/ErrorState";
+import { SignalDetailPanel } from "../components/SignalDetailPanel";
+import { useSignalDetail } from "../hooks/useSignalDetail";
 import { sourceColor } from "../lib/colors";
-import { formatDate, formatMomentum } from "../lib/format";
-import type { EntityProfile, EntitySearchResult } from "../types";
+import { formatDate, formatMomentum, momentumPeriodWindow } from "../lib/format";
+import type { EntityProfile, EntityRelationship, EntitySearchResult, SignalDetail } from "../types";
+
+const RELATIONSHIP_TYPE_LABEL: Record<string, string> = {
+  org_produces_model: "produces",
+  org_produces_product: "produces",
+  model_has_repo: "has repo on",
+  model_has_paper: "has paper on",
+  related_signal: "co-mentioned with",
+};
+
+function RelationshipRow({ rel }: { rel: EntityRelationship }) {
+  const [expanded, setExpanded] = useState(false);
+  const [evidence, setEvidence] = useState<SignalDetail[] | null>(null);
+  const [loadingEvidence, setLoadingEvidence] = useState(false);
+  const detail = useSignalDetail();
+  const isDocumented = rel.basis === "documented_fact";
+
+  function toggle() {
+    const next = !expanded;
+    setExpanded(next);
+    if (next && !evidence && rel.evidence_signal_ids.length > 0) {
+      setLoadingEvidence(true);
+      Promise.all(rel.evidence_signal_ids.map((id) => api.signalDetail(id)))
+        .then(setEvidence)
+        .catch(() => setEvidence([]))
+        .finally(() => setLoadingEvidence(false));
+    }
+  }
+
+  return (
+    <div className="relationship-row">
+      <div className="relationship-row-main">
+        <span className={`badge ${isDocumented ? "ok" : "neutral"}`}>
+          {isDocumented ? "documented fact" : "co-occurrence"}
+        </span>
+        <Link to={`/entities/${rel.other_entity_id}`} className="entity-name entity-name-link">
+          {rel.other_name}
+        </Link>
+        <span className="relationship-type-label">{RELATIONSHIP_TYPE_LABEL[rel.relationship_type] ?? rel.relationship_type.replace(/_/g, " ")}</span>
+        {!isDocumented && (
+          <button className="pill-button relationship-evidence-toggle" onClick={toggle}>
+            {rel.supporting_signal_count} supporting signal{rel.supporting_signal_count === 1 ? "" : "s"}
+            {expanded ? " ▲" : " ▼"}
+          </button>
+        )}
+      </div>
+      {isDocumented && (
+        <div className="relationship-row-note">Curated fact, not inferred from co-occurring signals.</div>
+      )}
+      {expanded && !isDocumented && (
+        <div className="relationship-evidence-list">
+          {loadingEvidence && <span className="loading-state" style={{ padding: "8px 0" }}>Loading evidence…</span>}
+          {evidence?.map((s) => (
+            <button key={s.signal_id} className="relationship-evidence-item" onClick={() => detail.open(s.signal_id)}>
+              <span className="source-tag" style={{ color: sourceColor(s.source_id), background: "rgba(255,255,255,0.05)" }}>
+                {s.source_id}
+              </span>
+              <span>{s.title || "(untitled)"}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <SignalDetailPanel selected={detail.selected} loading={detail.loading} error={detail.error} onClose={detail.close} />
+    </div>
+  );
+}
 
 export default function EntityExplorer() {
   const { entityId } = useParams();
@@ -14,6 +82,8 @@ export default function EntityExplorer() {
   const [profile, setProfile] = useState<EntityProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const relatedSignalDetail = useSignalDetail();
 
   useEffect(() => {
     if (!query) {
@@ -60,7 +130,9 @@ export default function EntityExplorer() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [entityId]);
+  }, [entityId, retryKey]);
+
+  const window_ = profile?.momentum ? momentumPeriodWindow(profile.momentum.entity_anchor_date) : null;
 
   return (
     <div>
@@ -99,7 +171,9 @@ export default function EntityExplorer() {
       </div>
 
       {!entityId && <div className="empty-state">Search for an entity above to see its profile.</div>}
-      {error && <div className="error-state">Could not load entity profile ({error}).</div>}
+      {error && (
+        <ErrorState message={`Could not load entity profile (${error}).`} onRetry={() => setRetryKey((k) => k + 1)} />
+      )}
       {loading && <div className="loading-state">Loading entity profile…</div>}
 
       {profile && !loading && (
@@ -118,8 +192,14 @@ export default function EntityExplorer() {
                   {formatMomentum(profile.momentum.momentum_pct, profile.momentum.momentum_status)}
                 </span>
                 <span style={{ marginLeft: 10, fontSize: 12, color: "var(--text-tertiary)" }}>
-                  {profile.momentum.current_period_count} signals this period vs {profile.momentum.preceding_period_count} preceding
+                  {profile.momentum.current_period_count} signals
+                  {window_ ? ` (${window_.current})` : " this period"} vs {profile.momentum.preceding_period_count}
+                  {window_ ? ` (${window_.preceding})` : " preceding"}
                 </span>
+                <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 4 }}>
+                  Anchored to this entity's own most recent signal ({profile.momentum.entity_anchor_date ?? "—"}), not a
+                  shared date across every entity — sources update on different cadences.
+                </div>
               </div>
             )}
           </div>
@@ -157,12 +237,16 @@ export default function EntityExplorer() {
           <div className="panel-grid">
             <div className="panel">
               <h2>Source Distribution</h2>
-              <div className="panel-subtitle">Which source families mention this entity</div>
+              <div className="panel-subtitle">Which source families mention this entity — click to filter Signal Explorer</div>
               {profile.source_distribution.length === 0 ? (
                 <div className="empty-state">No confirmed mentions yet.</div>
               ) : (
                 profile.source_distribution.map((s) => (
-                  <div className="source-bar-row" key={s.source_id}>
+                  <Link
+                    to={`/signals?source=${s.source_id}&entity_id=${profile.entity_id}&entity_name=${encodeURIComponent(profile.canonical_name)}`}
+                    className="source-bar-row source-bar-row-clickable"
+                    key={s.source_id}
+                  >
                     <div className="source-name">{s.source_id}</div>
                     <div className="source-bar-track">
                       <div
@@ -174,26 +258,22 @@ export default function EntityExplorer() {
                       />
                     </div>
                     <div className="count">{s.signal_count}</div>
-                  </div>
+                  </Link>
                 ))
               )}
             </div>
 
             <div className="panel">
-              <h2>Relationships</h2>
-              <div className="panel-subtitle">Entity-to-entity links, each backed by evidence</div>
+              <h2>Relationships &amp; Related Entities</h2>
+              <div className="panel-subtitle">
+                Documented facts shown separately from inferred co-occurrence — co-occurrence is never presented as
+                ownership or authorship. Expand a row to see its supporting signals.
+              </div>
               {profile.relationships.length === 0 ? (
                 <div className="empty-state">No relationships recorded for this entity.</div>
               ) : (
-                profile.relationships.map((r, i) => (
-                  <div className="entity-row" key={i}>
-                    <span className="entity-name">
-                      {r.from_name} → {r.to_name}
-                    </span>
-                    <span style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
-                      {r.relationship_type.replace(/_/g, " ")}
-                    </span>
-                  </div>
+                profile.relationships.map((r) => (
+                  <RelationshipRow key={`${r.other_entity_id}-${r.relationship_type}`} rel={r} />
                 ))
               )}
             </div>
@@ -206,26 +286,28 @@ export default function EntityExplorer() {
               <div className="empty-state">No related signals yet.</div>
             ) : (
               profile.related_signals.map((s) => (
-                <div className="signal-item" key={s.signal_id}>
+                <button
+                  className="signal-item signal-item-clickable"
+                  key={s.signal_id}
+                  onClick={() => relatedSignalDetail.open(s.signal_id)}
+                >
                   <span className="source-tag" style={{ color: sourceColor(s.source_id), background: "rgba(255,255,255,0.05)" }}>
                     {s.source_id}
                   </span>
-                  <span className="signal-title">
-                    {s.url ? (
-                      <a href={s.url} target="_blank" rel="noreferrer">
-                        {s.title || "(untitled)"}
-                      </a>
-                    ) : (
-                      s.title || "(untitled)"
-                    )}
-                  </span>
+                  <span className="signal-title">{s.title || "(untitled)"}</span>
                   <span className="signal-meta">
                     {s.author ?? "—"} · {formatDate(s.published_at)}
                   </span>
-                </div>
+                </button>
               ))
             )}
           </div>
+          <SignalDetailPanel
+            selected={relatedSignalDetail.selected}
+            loading={relatedSignalDetail.loading}
+            error={relatedSignalDetail.error}
+            onClose={relatedSignalDetail.close}
+          />
         </>
       )}
     </div>
