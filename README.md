@@ -14,7 +14,9 @@ instead of a fabricated delta (see [docs/data_model.md](docs/data_model.md)).
 
 **[Read the full case study →](docs/case_study.md)** for the project
 narrative — the problem, the design decisions, real bugs caught by
-testing against real data, and honest results.
+testing against real data, and honest results. A ~3-minute
+[screen-recording voiceover script](docs/video_script.md) is also
+available for a walkthrough recording.
 
 See [docs/product_spec.md](docs/product_spec.md), [docs/architecture.md](docs/architecture.md),
 [docs/data_model.md](docs/data_model.md), [docs/source_contracts.md](docs/source_contracts.md),
