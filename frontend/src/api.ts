@@ -4,6 +4,9 @@ import type {
   EntityProfile,
   EntitySearchResult,
   FilterOptions,
+  GrowthDiagnostics,
+  LandscapeEdge,
+  LandscapeNodes,
   OperationsSummary,
   OverviewTotals,
   PipelineRun,
@@ -12,8 +15,11 @@ import type {
   SignalDetail,
   SignalListResponse,
   SourceDistributionRow,
+  SourceEntityGraph,
   SourceFreshness,
   TopEntity,
+  TopicMomentum,
+  TopicRelatedEntity,
   TopicTrendPoint,
   TrendingTopic,
 } from "./types";
@@ -68,8 +74,17 @@ export const api = {
 
   topicTrends: (topic?: string, dateFrom?: string, signal?: AbortSignal) =>
     getJson<TopicTrendPoint[]>(`/api/trends/topics${buildQuery({ topic, date_from: dateFrom })}`, signal),
+  dailyCoverage: (dateFrom?: string, signal?: AbortSignal) =>
+    getJson<string[]>(`/api/trends/daily_coverage${buildQuery({ date_from: dateFrom })}`, signal),
   entityMomentum: (limit = 20, signal?: AbortSignal) =>
     getJson<EntityMomentum[]>(`/api/trends/momentum${buildQuery({ limit })}`, signal),
+  topicMomentum: (limit = 20, signal?: AbortSignal) =>
+    getJson<TopicMomentum[]>(`/api/trends/topic_momentum${buildQuery({ limit })}`, signal),
+  growthDiagnostics: (params: { entityId?: string; topic?: string }, signal?: AbortSignal) =>
+    getJson<GrowthDiagnostics>(
+      `/api/analytics/growth_diagnostics${buildQuery({ entity_id: params.entityId, topic: params.topic })}`,
+      signal
+    ),
   crossSourceSignals: (limit = 20, signal?: AbortSignal) =>
     getJson<CrossSourceSignal[]>(`/api/trends/cross_source${buildQuery({ limit })}`, signal),
   compareEntities: (ids: string[], signal?: AbortSignal) =>
@@ -80,6 +95,26 @@ export const api = {
 
   searchEntities: (q: string, limit = 20, signal?: AbortSignal) =>
     getJson<EntitySearchResult[]>(`/api/entities/search${buildQuery({ q, limit })}`, signal),
+
+  landscapeNodes: (
+    params: { source?: string; dateFrom?: string; dateTo?: string; minMentions?: number } = {},
+    signal?: AbortSignal
+  ) =>
+    getJson<LandscapeNodes>(
+      `/api/landscape/nodes${buildQuery({
+        source: params.source,
+        date_from: params.dateFrom,
+        date_to: params.dateTo,
+        min_mentions: params.minMentions,
+      })}`,
+      signal
+    ),
+  landscapeRelationships: (signal?: AbortSignal) =>
+    getJson<{ edges: LandscapeEdge[] }>("/api/landscape/relationships", signal),
+  landscapeSourceEntityEdges: (minMentions = 1, signal?: AbortSignal) =>
+    getJson<SourceEntityGraph>(`/api/landscape/source_entity_edges${buildQuery({ min_mentions: minMentions })}`, signal),
+  topicRelatedEntities: (topic: string, limit = 15, signal?: AbortSignal) =>
+    getJson<TopicRelatedEntity[]>(`/api/landscape/topic_entities${buildQuery({ topic, limit })}`, signal),
   entityProfile: (entityId: string, signal?: AbortSignal) =>
     getJson<EntityProfile>(`/api/entities/${encodeURIComponent(entityId)}`, signal),
 

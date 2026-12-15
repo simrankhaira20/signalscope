@@ -28,10 +28,10 @@ def mixed_format_silver(monkeypatch, tmp_path):
     signals = pd.DataFrame(
         [
             # date-only, like real openalex rows
-            {"signal_id": "s1", "source_id": "openalex", "signal_type": "paper", "published_at": "2026-04-30", "url": "u1"},
+            {"signal_id": "s1", "source_id": "openalex", "signal_type": "paper", "published_at": "2026-04-30", "url": "u1", "is_primary": True},
             # full ISO datetime, like every other real source
-            {"signal_id": "s2", "source_id": "hackernews", "signal_type": "discussion", "published_at": "2026-12-09T21:23:08.000Z", "url": "u2"},
-            {"signal_id": "s3", "source_id": "huggingface", "signal_type": "model", "published_at": "2026-05-15", "url": "u3"},
+            {"signal_id": "s2", "source_id": "hackernews", "signal_type": "discussion", "published_at": "2026-12-09T21:23:08.000Z", "url": "u2", "is_primary": True},
+            {"signal_id": "s3", "source_id": "huggingface", "signal_type": "model", "published_at": "2026-05-15", "url": "u3", "is_primary": True},
         ]
     )
     empty_links = pd.DataFrame(columns=["signal_id", "entity_id", "confidence", "match_method"])

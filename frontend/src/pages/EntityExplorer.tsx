@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Plot from "react-plotly.js";
 import { api } from "../api";
+import { EntityLandscape } from "../components/EntityLandscape";
 import { ErrorState } from "../components/ErrorState";
+import { GrowthBadge } from "../components/GrowthBadge";
+import { GrowthDiagnosticsToggle } from "../components/GrowthDiagnostics";
 import { SignalDetailPanel } from "../components/SignalDetailPanel";
 import { useSignalDetail } from "../hooks/useSignalDetail";
 import { sourceColor } from "../lib/colors";
-import { formatDate, formatMomentum, momentumPeriodWindow } from "../lib/format";
+import { formatDate, momentumPeriodWindow } from "../lib/format";
 import type { EntityProfile, EntityRelationship, EntitySearchResult, SignalDetail } from "../types";
 
 const RELATIONSHIP_TYPE_LABEL: Record<string, string> = {
@@ -77,6 +80,8 @@ function RelationshipRow({ rel }: { rel: EntityRelationship }) {
 export default function EntityExplorer() {
   const { entityId } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const mode = !entityId && searchParams.get("view") === "landscape" ? "landscape" : "search";
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<EntitySearchResult[]>([]);
   const [profile, setProfile] = useState<EntityProfile | null>(null);
@@ -139,39 +144,61 @@ export default function EntityExplorer() {
       <div className="page-header">
         <h2>Entity Explorer</h2>
         <div className="page-subtitle">
-          Search an organization, model, product, or technology to see its profile across every source.
+          Search an organization, model, product, or technology to see its profile across every source, or explore
+          the whole ecosystem visually.
         </div>
       </div>
 
-      <div className="panel" style={{ marginBottom: 24, position: "relative" }}>
-        <input
-          className="search-input"
-          placeholder="Search entities — e.g. OpenAI, Claude, Llama…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {results.length > 0 && (
-          <div className="entity-search-results">
-            {results.map((r) => (
-              <div
-                key={r.entity_id}
-                className="entity-search-result"
-                onClick={() => {
-                  setQuery("");
-                  setResults([]);
-                  navigate(`/entities/${r.entity_id}`);
-                }}
-              >
-                <span>{r.canonical_name}</span>
-                <span className="entity-type-tag">{r.entity_type}</span>
-              </div>
-            ))}
-          </div>
-        )}
+      <div className="landscape-control-group" style={{ marginBottom: 16 }}>
+        <button
+          className={`pill-button ${mode === "search" ? "active" : ""}`}
+          onClick={() => setSearchParams((p) => { p.delete("view"); return p; })}
+        >
+          Search
+        </button>
+        <button
+          className={`pill-button ${mode === "landscape" ? "active" : ""}`}
+          onClick={() => setSearchParams({ view: "landscape" })}
+        >
+          Landscape
+        </button>
       </div>
 
-      {!entityId && <div className="empty-state">Search for an entity above to see its profile.</div>}
-      {error && (
+      {mode === "landscape" && <EntityLandscape />}
+
+      {mode === "search" && (
+        <>
+          <div className="panel" style={{ marginBottom: 24, position: "relative" }}>
+            <input
+              className="search-input"
+              placeholder="Search entities — e.g. OpenAI, Claude, Llama…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {results.length > 0 && (
+              <div className="entity-search-results">
+                {results.map((r) => (
+                  <div
+                    key={r.entity_id}
+                    className="entity-search-result"
+                    onClick={() => {
+                      setQuery("");
+                      setResults([]);
+                      navigate(`/entities/${r.entity_id}`);
+                    }}
+                  >
+                    <span>{r.canonical_name}</span>
+                    <span className="entity-type-tag">{r.entity_type}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {!entityId && <div className="empty-state">Search for an entity above, or switch to Landscape to browse visually.</div>}
+        </>
+      )}
+      {mode === "search" && error && (
         <ErrorState message={`Could not load entity profile (${error}).`} onRetry={() => setRetryKey((k) => k + 1)} />
       )}
       {loading && <div className="loading-state">Loading entity profile…</div>}
@@ -188,18 +215,22 @@ export default function EntityExplorer() {
             )}
             {profile.momentum && (
               <div style={{ marginTop: 12 }}>
-                <span className={profile.momentum.momentum_status === "measured" ? "badge ok" : "badge neutral"}>
-                  {formatMomentum(profile.momentum.momentum_pct, profile.momentum.momentum_status)}
-                </span>
+                <GrowthBadge category={profile.momentum.growth_category} label={profile.momentum.growth_label} />
                 <span style={{ marginLeft: 10, fontSize: 12, color: "var(--text-tertiary)" }}>
                   {profile.momentum.current_period_count} signals
                   {window_ ? ` (${window_.current})` : " this period"} vs {profile.momentum.preceding_period_count}
                   {window_ ? ` (${window_.preceding})` : " preceding"}
                 </span>
                 <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 4 }}>
+                  {profile.momentum.growth_explanation}
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 4 }}>
                   Anchored to this entity's own most recent signal ({profile.momentum.entity_anchor_date ?? "—"}), not a
                   shared date across every entity — sources update on different cadences.
                 </div>
+                {profile.momentum.current_period_count > 0 && (
+                  <GrowthDiagnosticsToggle entityId={profile.entity_id} />
+                )}
               </div>
             )}
           </div>

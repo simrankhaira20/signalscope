@@ -39,6 +39,9 @@ CREATE OR REPLACE VIEW gold_topic_trends AS
 CREATE OR REPLACE VIEW gold_entity_momentum AS
     SELECT * FROM read_parquet('data/gold/gold_entity_momentum.parquet');
 
+CREATE OR REPLACE VIEW gold_topic_momentum AS
+    SELECT * FROM read_parquet('data/gold/gold_topic_momentum.parquet');
+
 CREATE OR REPLACE VIEW gold_cross_source_signals AS
     SELECT * FROM read_parquet('data/gold/gold_cross_source_signals.parquet');
 

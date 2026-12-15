@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { ErrorState } from "../components/ErrorState";
+import { GrowthBadge } from "../components/GrowthBadge";
 import { useFilters } from "../context/FilterContext";
 import { sourceColor } from "../lib/colors";
 import { formatDate } from "../lib/format";
@@ -99,7 +100,25 @@ interface Insight {
   headline: string;
   detail: string;
   to: string;
+  category?: EntityMomentum["growth_category"];
+  categoryLabel?: string;
 }
+
+// A category qualifies as the headline "attention change" insight in
+// this priority order -- a genuinely evidenced trend always outranks a
+// bigger-looking but unreliable percentage. "declining"/"stable" are
+// included too (there's nothing to hide if the biggest real signal is a
+// decline), but "insufficient_history" never is: there's no change to
+// report yet. See processing/analytics/growth.py for where these
+// categories and their thresholds come from -- this ranking is a
+// read of that classification, not a second one.
+const GROWTH_INSIGHT_PRIORITY: Record<string, number> = {
+  sustained_growth: 0,
+  rising: 1,
+  declining: 2,
+  low_baseline: 3,
+  stable: 4,
+};
 
 // Every insight here is a direct read of an existing Gold table or
 // operational log row -- nothing summarized, scored, or generated. If a
@@ -108,29 +127,45 @@ interface Insight {
 function deriveInsights(data: OverviewData): Insight[] {
   const insights: Insight[] = [];
 
-  const rising = [...data.momentum]
-    .filter((m) => m.momentum_status === "measured" && m.momentum_pct !== null && m.momentum_pct > 0)
-    .sort((a, b) => (b.momentum_pct ?? 0) - (a.momentum_pct ?? 0))[0];
-  if (rising) {
+  // "early_signal" and "insufficient_history" entities have no
+  // week-over-week comparison to rank by priority/magnitude -- they get
+  // their own "New or emerging" card below instead of competing here.
+  const best = [...data.momentum]
+    .filter((m) => m.growth_category in GROWTH_INSIGHT_PRIORITY && m.current_period_count > 0)
+    .sort((a, b) => {
+      const priorityDiff = GROWTH_INSIGHT_PRIORITY[a.growth_category] - GROWTH_INSIGHT_PRIORITY[b.growth_category];
+      if (priorityDiff !== 0) return priorityDiff;
+      const changeA = a.current_period_count - a.preceding_period_count;
+      const changeB = b.current_period_count - b.preceding_period_count;
+      return changeB - changeA;
+    })[0];
+  if (best) {
     insights.push({
-      key: "rising",
-      label: "Rising attention",
-      headline: `${rising.canonical_name} +${rising.momentum_pct}%`,
-      detail: `${rising.current_period_count} signals in the 7 days ending ${rising.entity_anchor_date ?? "—"}, vs ${rising.preceding_period_count} the 7 days before.`,
-      to: `/entities/${rising.entity_id}`,
+      key: "attention-change",
+      label: "Attention change",
+      headline: best.canonical_name,
+      // growth_explanation already states the counts, the percentage,
+      // and why the category applies -- reusing it directly instead of
+      // re-deriving a headline percentage here.
+      detail: best.growth_explanation,
+      to: `/entities/${best.entity_id}`,
+      category: best.growth_category,
+      categoryLabel: best.growth_label,
     });
   }
 
   const emerging = [...data.momentum]
-    .filter((m) => m.momentum_status === "new_or_insufficient_history" && m.current_period_count > 0)
+    .filter((m) => m.growth_category === "early_signal")
     .sort((a, b) => b.current_period_count - a.current_period_count)[0];
   if (emerging) {
     insights.push({
       key: "emerging",
       label: "New or emerging",
-      headline: `${emerging.canonical_name} — first measurable activity`,
-      detail: `${emerging.current_period_count} signals in the most recent 7-day window, not enough prior history to call it a trend yet.`,
+      headline: emerging.canonical_name,
+      detail: emerging.growth_explanation,
       to: `/entities/${emerging.entity_id}`,
+      category: emerging.growth_category,
+      categoryLabel: emerging.growth_label,
     });
   }
 
@@ -226,7 +261,12 @@ export default function Overview() {
                 <div className="insight-grid">
                   {insights.map((insight) => (
                     <Link to={insight.to} className="insight-card" key={insight.key}>
-                      <span className="insight-label">{insight.label}</span>
+                      <span className="insight-label-row">
+                        <span className="insight-label">{insight.label}</span>
+                        {insight.category && insight.categoryLabel && (
+                          <GrowthBadge category={insight.category} label={insight.categoryLabel} />
+                        )}
+                      </span>
                       <span className="insight-headline">{insight.headline}</span>
                       <span className="insight-detail">{insight.detail}</span>
                     </Link>

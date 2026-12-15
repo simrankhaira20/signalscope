@@ -57,7 +57,23 @@ export interface TopicTrendPoint {
   signal_count: number;
 }
 
-export interface EntityMomentum {
+export type GrowthCategory =
+  | "insufficient_history"
+  | "early_signal"
+  | "low_baseline"
+  | "stable"
+  | "rising"
+  | "sustained_growth"
+  | "declining";
+
+export interface GrowthFields {
+  growth_category: GrowthCategory;
+  growth_label: string;
+  growth_explanation: string;
+  low_baseline: boolean;
+}
+
+export interface EntityMomentum extends GrowthFields {
   entity_id: string;
   canonical_name: string;
   entity_type: string;
@@ -66,6 +82,31 @@ export interface EntityMomentum {
   momentum_pct: number | null;
   momentum_status: string;
   entity_anchor_date: string | null;
+}
+
+export interface TopicMomentum extends GrowthFields {
+  topic: string;
+  current_period_count: number;
+  preceding_period_count: number;
+  momentum_pct: number | null;
+  momentum_status: string;
+  topic_anchor_date: string | null;
+}
+
+export interface GrowthDiagnostics extends GrowthFields {
+  current_period_count: number;
+  preceding_period_count: number;
+  momentum_pct: number | null;
+  momentum_status: string;
+  sufficient_evidence: boolean;
+  statistical_note: string;
+  distinct_source_count: number;
+  source_contribution: { source_id: string; signal_count: number; share: number }[];
+  dominant_source: string | null;
+  single_day_concentration: { date: string; signal_count: number; share: number } | null;
+  backfill_signature: { discovery_spread_minutes: number; distinct_published_dates: number; note: string } | null;
+  duplicate_signal_count: number;
+  sample_signals: { signal_id: string; source_id: string; title: string; url: string | null }[];
 }
 
 export interface CrossSourceSignal {
@@ -88,13 +129,15 @@ export interface EntityProfile {
   entity_type: string;
   aliases: string[];
   timeline: { published_date: string; signal_count: number }[];
-  momentum: {
-    current_period_count: number;
-    preceding_period_count: number;
-    momentum_pct: number | null;
-    momentum_status: string;
-    entity_anchor_date: string | null;
-  } | null;
+  momentum:
+    | ({
+        current_period_count: number;
+        preceding_period_count: number;
+        momentum_pct: number | null;
+        momentum_status: string;
+        entity_anchor_date: string | null;
+      } & GrowthFields)
+    | null;
   source_distribution: { source_id: string; signal_count: number }[];
   relationships: EntityRelationship[];
   related_signals: RecentSignal[];
@@ -181,4 +224,55 @@ export interface QualityReport {
 export interface QualityHistory {
   latest: QualityReport | null;
   history: QualityReport[];
+}
+
+export interface LandscapeEntityNode {
+  entity_id: string;
+  canonical_name: string;
+  entity_type: string;
+  signal_count: number;
+  source_count: number;
+}
+
+export interface LandscapeTopicNode {
+  topic: string;
+  signal_count: number;
+  source_count: number;
+}
+
+export interface LandscapeNodes {
+  entities: LandscapeEntityNode[];
+  topics: LandscapeTopicNode[];
+}
+
+export interface LandscapeEdge {
+  entity_id_a: string;
+  entity_name_a: string;
+  entity_id_b: string;
+  entity_name_b: string;
+  relationship_type: string;
+  basis: "documented_fact" | "inferred_cooccurrence";
+  evidence_signal_ids: string[];
+  max_confidence: number;
+  supporting_signal_count: number;
+}
+
+export interface TopicRelatedEntity {
+  entity_id: string;
+  canonical_name: string;
+  entity_type: string;
+  co_occurrence_count: number;
+}
+
+export interface SourceEntityEdge {
+  source_id: string;
+  entity_id: string;
+  entity_name: string;
+  entity_type: string;
+  signal_count: number;
+}
+
+export interface SourceEntityGraph {
+  sources: { source_id: string; signal_count: number }[];
+  edges: SourceEntityEdge[];
 }

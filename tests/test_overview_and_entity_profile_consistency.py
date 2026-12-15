@@ -54,11 +54,13 @@ def client(monkeypatch, tmp_path):
     con.execute("CREATE TABLE gold_entity_attention (published_date DATE, entity_id VARCHAR, signal_count INTEGER)")
     con.execute(
         "CREATE TABLE gold_entity_momentum (entity_id VARCHAR, current_period_count INTEGER, "
-        "preceding_period_count INTEGER, momentum_pct DOUBLE, momentum_status VARCHAR, entity_anchor_date DATE)"
+        "preceding_period_count INTEGER, momentum_pct DOUBLE, momentum_status VARCHAR, entity_anchor_date DATE, "
+        "growth_category VARCHAR, growth_label VARCHAR, growth_explanation VARCHAR, low_baseline BOOLEAN)"
     )
     con.execute(
         "INSERT INTO gold_entity_momentum VALUES "
-        "('org-a', 5, 2, 150.0, 'measured', DATE '2026-12-10')"
+        "('org-a', 5, 2, 150.0, 'measured', DATE '2026-12-10', "
+        "'low_baseline', 'Low baseline', '5 vs 2 signals (+3, +150.0%) -- preceding count too small.', true)"
     )
     con.execute("CREATE TABLE signal_entities (signal_id VARCHAR, entity_id VARCHAR, confidence DOUBLE, match_method VARCHAR)")
     con.execute("CREATE TABLE signal_relationships (from_entity_id VARCHAR, to_entity_id VARCHAR, "

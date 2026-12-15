@@ -242,6 +242,77 @@
   color: var(--text-tertiary);
 }
 
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-subtle);
+  cursor: pointer;
+  font-size: inherit;
+  font-family: inherit;
+  text-align: left;
+}
+
+.link-button:hover {
+  color: var(--accent);
+}
+
+.growth-diagnostics {
+  margin-top: 8px;
+}
+
+.growth-diagnostics-body {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--bg-panel-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.growth-diagnostics-note {
+  color: var(--text-tertiary);
+  line-height: 1.5;
+}
+
+.growth-diagnostics-flag {
+  color: var(--accent);
+  line-height: 1.5;
+  padding: 6px 10px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
+.growth-diagnostics-section-title {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  margin-bottom: 4px;
+}
+
+.growth-diagnostics-source-list,
+.growth-diagnostics-sample-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.growth-diagnostics-sample-list li {
+  margin-bottom: 4px;
+}
+
+.growth-diagnostics-source-tag {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  text-transform: capitalize;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -430,6 +501,13 @@ button.pill-button {
 
 .insight-card:hover {
   border-color: rgba(217, 161, 91, 0.4);
+}
+
+.insight-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .insight-label {
@@ -714,4 +792,66 @@ button.signal-item-clickable {
     overflow-x: auto;
     white-space: nowrap;
   }
+}
+
+.landscape-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: 14px 0;
+}
+
+.landscape-control-group {
+  display: flex;
+  gap: 6px;
+}
+
+.landscape-search {
+  max-width: 240px;
+  margin: 0;
+}
+
+.landscape-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.landscape-svg {
+  width: 100%;
+  height: auto;
+  background: var(--bg-panel-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.landscape-info-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--bg-panel-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.landscape-info-title {
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.landscape-info-detail {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.5;
 }

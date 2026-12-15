@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from processing.analytics.growth import classify_growth
 from processing.silver.pipeline import (
     _atomic_write_parquet,
     load_all_silver,
@@ -38,9 +39,27 @@ EMPTY_GOLD_SCHEMAS = {
         "entity_id",
         "current_period_count",
         "preceding_period_count",
+        "earlier_period_count",
         "momentum_pct",
         "momentum_status",
         "entity_anchor_date",
+        "growth_category",
+        "growth_label",
+        "growth_explanation",
+        "low_baseline",
+    ],
+    "gold_topic_momentum": [
+        "topic",
+        "current_period_count",
+        "preceding_period_count",
+        "earlier_period_count",
+        "momentum_pct",
+        "momentum_status",
+        "topic_anchor_date",
+        "growth_category",
+        "growth_label",
+        "growth_explanation",
+        "low_baseline",
     ],
     "gold_cross_source_signals": ["entity_id", "published_date", "source_count", "sources"],
     "gold_research_activity": ["published_date", "topic", "paper_count"],
@@ -70,6 +89,71 @@ def _confirmed_links(links_df: pd.DataFrame) -> pd.DataFrame:
     return links_df[links_df["match_method"] != "candidate"]
 
 
+def _compute_momentum_rows(daily: pd.DataFrame, group_col: str) -> list[dict]:
+    """Shared current/preceding/earlier 7-day-window momentum computation,
+    used identically for entities (grouped by entity_id) and topics
+    (grouped by topic) -- the windowing math doesn't depend on what's
+    being counted, only on its own daily series. Anchored to each
+    group's OWN latest signal, not a shared cross-source max_date (see
+    the entity-momentum comment this was lifted from): a group whose
+    signals live mostly in a source that hasn't been re-ingested
+    recently would otherwise show a false collapse purely from that
+    source's staleness.
+
+    Also computes a third ("earlier") window immediately before the
+    preceding one, purely so classify_growth can tell a one-off bounce
+    apart from an increase that already held across the prior window too
+    ("sustained_growth") -- this third window is not itself validated or
+    exposed as its own metric.
+    """
+    rows: list[dict] = []
+    for group_value, group in daily.groupby(group_col):
+        anchor_date = group["published_date"].max()
+        current_start = anchor_date - timedelta(days=6)
+        preceding_start = current_start - timedelta(days=7)
+        preceding_end = current_start - timedelta(days=1)
+        earlier_start = preceding_start - timedelta(days=7)
+        earlier_end = preceding_start - timedelta(days=1)
+
+        current = group[group["published_date"] >= current_start]["signal_count"].sum()
+        preceding = group[
+            (group["published_date"] >= preceding_start) & (group["published_date"] <= preceding_end)
+        ]["signal_count"].sum()
+        earlier = group[(group["published_date"] >= earlier_start) & (group["published_date"] <= earlier_end)][
+            "signal_count"
+        ].sum()
+        earliest = group["published_date"].min()
+
+        if preceding == 0:
+            status = "new_or_insufficient_history" if earliest >= preceding_start else "insufficient_history"
+        else:
+            status = "measured"
+
+        assessment = classify_growth(
+            current_period_count=int(current),
+            preceding_period_count=int(preceding),
+            momentum_status=status,
+            earlier_period_count=int(earlier) if earliest <= earlier_start else None,
+        )
+
+        rows.append(
+            {
+                group_col: group_value,
+                "current_period_count": int(current),
+                "preceding_period_count": int(preceding),
+                "earlier_period_count": int(earlier) if earliest <= earlier_start else None,
+                "momentum_pct": assessment.momentum_pct,
+                "momentum_status": status,
+                "anchor_date": anchor_date,
+                "growth_category": assessment.category,
+                "growth_label": assessment.category_label,
+                "growth_explanation": assessment.explanation,
+                "low_baseline": assessment.low_baseline,
+            }
+        )
+    return rows
+
+
 def run_gold_analytics() -> None:
     GOLD_ROOT.mkdir(parents=True, exist_ok=True)
     silver = load_all_silver()
@@ -79,6 +163,21 @@ def run_gold_analytics() -> None:
         return
 
     df = df.copy()
+    # Every Gold aggregate (daily volume, source distribution, entity/topic
+    # attention, momentum) is meant to represent the SAME "canonical signal
+    # volume" the rest of the product uses -- /api/overview/totals and
+    # every /api/signals query already filter to is_primary=true, and the
+    # Overview page explicitly describes its headline count as "duplicates
+    # collapsed to one record each." Gold build previously aggregated the
+    # full signals table instead, including non-primary duplicate-group
+    # members -- found via a live audit (6 duplicate rows, mostly repeated
+    # "Microsoft CEO..." reposts) that showed up as extra entity-attention
+    # and source-distribution counts with no corresponding increase in the
+    # canonical total, silently inflating whichever entity/topic/source
+    # happened to be mentioned in the repost. Filtering here, once, before
+    # every downstream aggregation, keeps all of Gold consistent with the
+    # canonical definition instead of each chart needing its own filter.
+    df = df[df["is_primary"]].copy()
     # format="ISO8601" is required, not optional: published_at mixes
     # date-only strings (openalex) with full ISO datetimes (every other
     # source). Without an explicit format, pandas infers one format from
@@ -137,46 +236,20 @@ def run_gold_analytics() -> None:
         topic_daily = topic_merged.groupby(["published_date", "topic"]).size().reset_index(name="signal_count")
     _atomic_write_parquet(topic_daily, GOLD_ROOT / "gold_topic_trends.parquet")
 
-    momentum_rows = []
-    if not entity_daily.empty:
-        # Anchored to each entity's OWN latest signal, not the shared
-        # cross-source max_date: an entity whose signals live mostly in
-        # a source that simply hasn't been re-ingested recently (while
-        # a different, more frequently-refreshed source keeps pushing
-        # the global max_date forward) would otherwise show a false
-        # "current_period_count == 0" collapse purely from that other
-        # source's freshness, misread as declining attention rather
-        # than what it actually is -- a stale source.
-        for entity_id, group in entity_daily.groupby("entity_id"):
-            entity_anchor_date = group["published_date"].max()
-            current_start = entity_anchor_date - timedelta(days=6)
-            preceding_start = current_start - timedelta(days=7)
-            preceding_end = current_start - timedelta(days=1)
-            current = group[group["published_date"] >= current_start]["signal_count"].sum()
-            preceding = group[
-                (group["published_date"] >= preceding_start) & (group["published_date"] <= preceding_end)
-            ]["signal_count"].sum()
-            earliest = group["published_date"].min()
-            if preceding == 0:
-                if earliest >= preceding_start:
-                    status, pct = "new_or_insufficient_history", None
-                else:
-                    status, pct = "insufficient_history", None
-            else:
-                status, pct = "measured", round((current - preceding) / preceding * 100, 1)
-            momentum_rows.append(
-                {
-                    "entity_id": entity_id,
-                    "current_period_count": int(current),
-                    "preceding_period_count": int(preceding),
-                    "momentum_pct": pct,
-                    "momentum_status": status,
-                    "entity_anchor_date": entity_anchor_date,
-                }
-            )
+    momentum_rows = _compute_momentum_rows(entity_daily, "entity_id") if not entity_daily.empty else []
+    for row in momentum_rows:
+        row["entity_anchor_date"] = row.pop("anchor_date")
     _atomic_write_parquet(
         pd.DataFrame(momentum_rows, columns=EMPTY_GOLD_SCHEMAS["gold_entity_momentum"]),
         GOLD_ROOT / "gold_entity_momentum.parquet",
+    )
+
+    topic_momentum_rows = _compute_momentum_rows(topic_daily, "topic") if not topic_daily.empty else []
+    for row in topic_momentum_rows:
+        row["topic_anchor_date"] = row.pop("anchor_date")
+    _atomic_write_parquet(
+        pd.DataFrame(topic_momentum_rows, columns=EMPTY_GOLD_SCHEMAS["gold_topic_momentum"]),
+        GOLD_ROOT / "gold_topic_momentum.parquet",
     )
 
     cross_source_rows = []

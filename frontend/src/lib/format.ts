@@ -21,15 +21,6 @@ export function formatDateTime(iso: string | null | undefined): string {
   }
 }
 
-export function formatMomentum(pct: number | null, status: string): string {
-  if (status === "measured" && pct !== null) {
-    const sign = pct > 0 ? "+" : "";
-    return `${sign}${pct}%`;
-  }
-  if (status === "new_or_insufficient_history") return "new";
-  return "insufficient history";
-}
-
 export function entityDisplayName(entityIdOrName: string): string {
   return entityIdOrName.replace(/^(org|model|product|technology|topic|person)-/, "").replace(/-/g, " ");
 }
