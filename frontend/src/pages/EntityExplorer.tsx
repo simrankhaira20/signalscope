@@ -158,7 +158,7 @@ export default function EntityExplorer() {
         </button>
         <button
           className={`pill-button ${mode === "landscape" ? "active" : ""}`}
-          onClick={() => setSearchParams({ view: "landscape" })}
+          onClick={() => navigate("/entities?view=landscape")}
         >
           Landscape
         </button>
